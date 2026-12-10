@@ -27,7 +27,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install '.[dev]'
       - run: python -m pytest -q
-      - run: echo '{"contract": 1}' | owm ow-memory/1 handshake
+      - name: Handshake through the installed owm command
+        run: |
+          echo '{"contract": 1}' | owm ow-memory/1 handshake
 
   distributions:
     needs: test
