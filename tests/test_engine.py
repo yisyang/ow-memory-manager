@@ -254,3 +254,14 @@ def test_team_scope_refuses_preferences(engine):
     engine.configure({"scope": "team"})
     out = engine.ingest([note("preference", "Scott likes tables", about=["README.md"])])
     assert out["accepted"] == 0 and "local-scope" in out["rejected"][0]["error"]
+
+
+def test_query_admits_items_only_when_the_selection_reaches_no_memory(engine):
+    engine.ingest([note("pitfall", "Tax rounding happens per line before summing.", about=["src/tax.py"], change="C-1"),
+                   note("tool-quirk", "Export tests need TZ=UTC.", about=["tests/test_export.py"], change="C-2")])
+    fresh = engine.recall({"files": ["src/reports/new.py"], "selection": {"changes": ["C-9"]},
+                           "query": "tax rounding", "budget_tokens": 500})
+    assert fresh["items"] and fresh["items"][0]["text"].startswith("Tax rounding")
+    anchored = engine.recall({"files": ["tests/test_export.py"], "query": "tax rounding", "budget_tokens": 500})
+    assert [i["text"] for i in anchored["items"]] == ["Export tests need TZ=UTC."]   # structure still gates
+    assert engine.recall({"files": ["src/reports/new.py"], "budget_tokens": 500})["items"] == []

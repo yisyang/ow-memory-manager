@@ -4,7 +4,8 @@ score = relevance × (ppr / peak)^0.3 × utility × freshness × intent prior
 
 - Structural seeds (request files, needs, changes) gate the candidates: an item is a
   candidate only if a 2-hop expansion from them reaches it. Query hits add seed mass but
-  never admit an item on their own, unless the request has no structural seeds at all.
+  never admit an item on their own, unless the structural seeds reach no memory at all
+  (new files, a fresh change): then the query alone admits candidates.
 - relevance is 0.1 + 0.9 × cosine(query, item) when there is a query, else 1.
 - utility is the Beta posterior mean plus a small exploration bonus for unproven items.
 - Stale, archived and forgotten items are never served; pointers are served without text.
@@ -158,7 +159,7 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
 
     reached, edges = expand(store, structural) if structural else (set(), set())
     q_reached, q_edges = expand(store, query_seeds, hops=1) if query_seeds else (set(), set())
-    gate = reached if structural else q_reached
+    gate = reached if any(n.startswith("m-") for n in reached) else q_reached
     seeds = dict(query_seeds)
     for k, v in structural.items():
         seeds[k] = seeds.get(k, 0.0) + v

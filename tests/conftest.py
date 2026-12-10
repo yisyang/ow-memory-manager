@@ -23,6 +23,8 @@ def backend(request, monkeypatch):
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OWM_HOME", str(tmp_path / "owm"))
     monkeypatch.setenv("OWM_NO_BACKGROUND", "1")
+    if os.environ.get("OWM_TEST_MODEL_DIR"):   # run the whole suite on the semantic embedder too
+        monkeypatch.setenv("OWM_MODEL_DIR", os.environ["OWM_TEST_MODEL_DIR"])
     return tmp_path / "owm"
 
 

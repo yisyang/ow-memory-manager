@@ -13,7 +13,7 @@ import json
 from .embed import cosine
 
 K = 3
-SIMILAR = 0.4   # tuned for the lexical hash embedder; a semantic model wants about 0.75
+SIMILAR = 0.4   # default when an embedder declares no `similar` threshold
 MIN_UTILITY = 0.65
 MAX_ITEMS = 2000
 HOME = {"pitfall": "engineering-doc", "tool-quirk": "engineering-doc", "context-hint": "engineering-doc",
@@ -38,7 +38,7 @@ def compute(state, embedder, k: int = K) -> list[dict]:
     for x, a in enumerate(ids):
         for b in ids[x + 1:]:
             if (items[a]["kind"] == items[b]["kind"] and anchors[a] & anchors[b]
-                    and cosine(vecs[a], vecs[b]) >= SIMILAR):
+                    and cosine(vecs[a], vecs[b]) >= getattr(embedder, "similar", SIMILAR)):
                 parent[find(b)] = find(a)
     clusters: dict[str, list[str]] = {}
     for i in ids:

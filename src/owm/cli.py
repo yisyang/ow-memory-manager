@@ -2,6 +2,7 @@
 
 Contract:  owm ow-memory/1 <operation>   (JSON request on stdin, JSON response on stdout)
 Admin:     owm status|export|import|rebuild|compact --project ID
+Models:    owm model list | owm model fetch [NAME] [--from DIR]   (the only network use)
 
 Exit codes: 0 ok, 2 invalid request, 3 unavailable, 1 any other failure.
 """
@@ -10,7 +11,7 @@ import argparse
 import json
 import sys
 
-from . import CONTRACT
+from . import CONTRACT, models
 from .engine import Engine, handshake_info
 from .errors import RequestError, Unavailable
 
@@ -68,7 +69,18 @@ def contract_call(op: str) -> dict:
         return engine.status()
 
 
+def model_call(args) -> dict:
+    if args.model_command == "fetch":
+        return models.fetch(args.name, args.source)
+    return {"models": [{"name": name, "installed": models.installed(name) is not None,
+                        "path": str(models.model_dir(name)), "source": spec["source"],
+                        "revision": spec["revision"], "license": spec["license"]}
+                       for name, spec in models.MODELS.items()]}
+
+
 def admin_call(args) -> dict:
+    if args.command == "model":
+        return model_call(args)
     wait = getattr(args, "wait", None) or 4.0
     with Engine(args.project, wait=wait) as engine:
         if args.command == "status":
@@ -109,6 +121,12 @@ def main(argv=None) -> int:
                     p.add_argument("--out")
                 if name == "import":
                     p.add_argument("--in", dest="input")
+            model = sub.add_parser("model", help="list or fetch embedding models")
+            msub = model.add_subparsers(dest="model_command", required=True)
+            msub.add_parser("list")
+            fetch = msub.add_parser("fetch", help="download a pinned model and verify its SHA-256 digests")
+            fetch.add_argument("name", nargs="?", default=models.DEFAULT)
+            fetch.add_argument("--from", dest="source", help="copy the files from a directory instead")
             result = admin_call(parser.parse_args(argv))
     except RequestError as exc:
         print(json.dumps({"error": str(exc)}))

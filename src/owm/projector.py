@@ -454,7 +454,8 @@ def _relations(value) -> list[list[str]]:
     else:
         for entry in _list(value, "relations"):
             if isinstance(entry, dict):
-                out.add((_str(entry.get("type"), "relation"), _str(entry.get("target") or entry.get("need"), "target")))
+                out.add((_str(entry.get("type") or entry.get("kind"), "relation"),
+                         _str(entry.get("target") or entry.get("need"), "target")))
             elif isinstance(entry, (list, tuple)) and len(entry) == 2:
                 out.add((_str(entry[0], "relation"), _str(entry[1], "relation target")))
             else:

@@ -12,6 +12,7 @@ Status: v0.1, local scope only. The storage choice is recorded in
 
 ```bash
 uv venv -p 3.12 && uv pip install -e '.[dev]'
+owm model fetch      # once: the semantic embedder (30 MB, pinned); without it owm falls back to lexical
 echo '{"contract": 1}' | owm ow-memory/1 handshake
 echo '{"contract": 1, "project": "my-proj", "intent": "implement", "files": ["src/a.py"]}' | owm ow-memory/1 recall
 ```
@@ -56,7 +57,9 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   change or `rebuild`, builds a fresh store next to the old one and swaps it in.
 - **Recall** seeds the graph from the request's files, needs and changes, expands 2
   hops (capped at 3,000 nodes) and runs personalized PageRank in Python. Query hits
-  add seed mass but can't admit an item that the anchors don't reach. Score =
+  add seed mass but can't admit an item that the anchors don't reach, unless the
+  anchors reach no memory at all (new files, a fresh change); then the query alone
+  admits candidates. Score =
   relevance × (ppr/peak)^0.3 × utility × freshness × intent prior. Recall then removes
   near-duplicates and packs results into the token budget, breaking ties by id, so the
   result is deterministic.
@@ -79,6 +82,27 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   across at least k changes, have mean utility ≥ 0.65 and include nothing contested.
   `resolve … promoted` turns the members into one pointer to the destination. A
   rejection holds until the cluster spans more changes.
+
+## Embeddings
+
+- `owm model fetch` installs **potion-base-8M** (model2vec, MIT, 256 dimensions) in
+  `$OWM_HOME/models/`, downloading three files from a pinned Hugging Face revision and
+  checking each SHA-256 before an atomic install. `--from DIR` copies them from a
+  directory instead. It is the only time owm uses the network; `owm model list`
+  shows what is installed.
+- Inference is dependency-free: a BERT WordPiece tokenizer in Python, token rows read
+  from the safetensors file through mmap, mean-pooled and normalized. Loading takes
+  about 13 ms and one embedding about 0.5 ms.
+- With the model installed it is the default; otherwise owm uses `hash-bow-256/1`, a
+  lexical hashed bag of words. `OWM_EMBEDDER=hash` forces the fallback;
+  `OWM_EMBEDDER=potion-base-8M` requires the model and fails if it is missing.
+  `OWM_MODEL_DIR` moves the model root. Changing embedders rebuilds the graph.
+- Each embedder declares its proposal-clustering threshold: 0.4 for hash, 0.75 for
+  potion. Restatements of one lesson score 0.80–0.91 with potion; distinct lessons
+  about the same area score 0.22–0.42.
+- On OpenWish's memory evaluation (`evals/memory/run.py`), potion recalled every
+  expected lesson against 0.8 for hash, ranked the right lesson first for
+  paraphrased queries, and served half the tokens.
 
 ## Storage
 
@@ -115,7 +139,8 @@ Measured on WSL2 (2,400 items, 4,000 nodes, 15,000 edges):
 .venv/bin/python -m pytest -q
 ```
 
-The suite covers both graph stores:
+`OWM_TEST_MODEL_DIR=$OWM_HOME/models` runs it again on the semantic embedder. The
+suite covers both graph stores:
 - Store port.
 - Engine: learning, recall, forgetting, promotion, rebuild.
 - The wire contract through real subprocesses: exit codes, locking, export → import
@@ -123,10 +148,8 @@ The suite covers both graph stores:
 
 ## Not done yet
 
-- The embedder is a hashed bag of words (`hash-bow-256/1`), which is lexical only.
-  The next step is a local semantic model behind the same interface. A model change
-  rebuilds the graph automatically; the proposal threshold `SIMILAR` should then rise
-  to about 0.75.
+- Embedder output is not yet checked number for number against the model2vec
+  library; tests cover the tokenizer rules, pooling and semantic separation.
 - Anchor renames in `HEAD` are not followed. Items whose anchor paths are all missing
   under `root` are treated as stale at recall.
 - Positive credit from `check.result` (a check the item warned about now passes) is
