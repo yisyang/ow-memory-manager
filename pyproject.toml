@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ow-memory-manager"
+version = "0.1.0"
+description = "owm: reference memory provider for OpenWish (ow-memory/1)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["ladybug==0.22.3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+owm = "owm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+owm = ["_vendor/ladybug/*/*/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

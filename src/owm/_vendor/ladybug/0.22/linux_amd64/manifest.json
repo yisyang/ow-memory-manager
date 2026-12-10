@@ -1,0 +1,7 @@
+{
+  "ladybug": "0.22.3",
+  "files": {
+    "libvector.lbug_extension": "23da57e805fed208f1eacb4b011cb0c2e917ae098fa6853763e44221211e71b0",
+    "libfts.lbug_extension": "8fcc16c1f26ddea668ca76bc18f6f83a1588238a4baa08511106baa51e5f4430"
+  }
+}
