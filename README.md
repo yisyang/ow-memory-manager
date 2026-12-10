@@ -11,7 +11,7 @@ Status: v0.1, local scope only. The storage choice is recorded in
 ## Use
 
 ```bash
-uv venv -p 3.12 && uv pip install -e '.[dev]'
+uv tool install ow-memory-manager
 owm model fetch      # once: the semantic embedder (30 MB, pinned); without it owm falls back to lexical
 echo '{"contract": 1}' | owm ow-memory/1 handshake
 echo '{"contract": 1, "project": "my-proj", "intent": "implement", "files": ["src/a.py"]}' | owm ow-memory/1 recall
@@ -136,6 +136,7 @@ Measured on WSL2 (2,400 items, 4,000 nodes, 15,000 edges):
 ## Tests
 
 ```bash
+uv venv -p 3.12 && uv pip install -e '.[dev]'
 .venv/bin/python -m pytest -q
 ```
 
@@ -157,3 +158,20 @@ suite covers both graph stores:
 - Repository content is not indexed; recall uses events and observations only.
 - Team scope (a shared server, with Neo4j as the working default) is not built yet.
   `scope: team` already refuses preference observations.
+
+## Releases
+
+The Check workflow runs the tests on Python 3.12–3.14, checks that the package
+version, `owm.__version__` and any release tag agree (`scripts/check_release.py`),
+builds the wheel and source archive, validates their metadata, and installs and
+exercises each with uv (`scripts/smoke_dist.py`). The Release workflow publishes
+those exact artifacts by Trusted Publishing: pushing a `vMAJOR.MINOR.PATCH` tag goes
+to TestPyPI, and publishing a GitHub release for that tag goes to PyPI.
+
+To release: bump `pyproject.toml` and `src/owm/__init__.py` together, push, tag the
+commit and push the tag, check the TestPyPI upload, then publish the GitHub release.
+
+## License
+
+MIT (see `LICENSE`). The vendored LadybugDB extensions and the code they contain are
+MIT, BSD-3-Clause and Apache-2.0; see `THIRD_PARTY_NOTICES.md`.

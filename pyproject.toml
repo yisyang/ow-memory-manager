@@ -1,14 +1,32 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ow-memory-manager"
-version = "0.2.0"
+version = "0.2.1"
 description = "owm: reference memory provider for OpenWish (ow-memory/1)"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+keywords = ["openwish", "memory", "graphrag", "coding-agents", "cli"]
 dependencies = ["ladybug==0.22.3"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/yisyang/ow-memory-manager"
+Documentation = "https://github.com/yisyang/ow-memory-manager/blob/main/README.md"
+Repository = "https://github.com/yisyang/ow-memory-manager"
+Issues = "https://github.com/yisyang/ow-memory-manager/issues"
+Releases = "https://github.com/yisyang/ow-memory-manager/releases"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
