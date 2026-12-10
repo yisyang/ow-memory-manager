@@ -1,8 +1,10 @@
 """Promotion candidates: lessons that recur across at least k changes with good outcomes.
 
-Observations of one kind cluster when they share an anchor and their texts are similar
-(cosine >= SIMILAR, single link). A cluster is proposed when its members come from at least k
-distinct changes, their mean utility is at least MIN_UTILITY, and none is contested.
+Observations of one kind cluster when their texts are similar (cosine >= SIMILAR, single link)
+and they share a path or need anchor, or neither has one (round lessons and general quirks
+noted outside any file). A cluster is proposed when its members come from at least k distinct
+occasions (changes; a lesson noted outside any change is an occasion of its own), their mean
+utility is at least MIN_UTILITY, and none is contested.
 A rejected proposal is offered again only once its cluster spans more changes than it
 did when rejected.
 """
@@ -37,7 +39,8 @@ def compute(state, embedder, k: int = K) -> list[dict]:
     ids = sorted(items)
     for x, a in enumerate(ids):
         for b in ids[x + 1:]:
-            if (items[a]["kind"] == items[b]["kind"] and anchors[a] & anchors[b]
+            shared = bool(anchors[a] & anchors[b]) or not (anchors[a] or anchors[b])
+            if (items[a]["kind"] == items[b]["kind"] and shared
                     and cosine(vecs[a], vecs[b]) >= getattr(embedder, "similar", SIMILAR)):
                 parent[find(b)] = find(a)
     clusters: dict[str, list[str]] = {}
@@ -47,7 +50,7 @@ def compute(state, embedder, k: int = K) -> list[dict]:
     rejected = [(set(json.loads(r["members"])), r["changes"]) for r in state.all("SELECT * FROM rejected")]
     out = []
     for members in clusters.values():
-        changes = sorted({items[m]["origin"] for m in members if items[m]["origin"]})
+        changes = sorted({items[m]["origin"] or m for m in members})   # occasions
         if len(changes) < k or any(items[m]["contested"] for m in members):
             continue
         utilities = [items[m]["alpha"] / (items[m]["alpha"] + items[m]["beta"]) for m in members]

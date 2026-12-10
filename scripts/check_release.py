@@ -29,7 +29,7 @@ def check_version(root: Path, tag: str = "") -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", default="", help="Optional release tag, e.g. v0.2.2")
+    parser.add_argument("--tag", default="", help="Optional release tag, e.g. v0.2.3")
     args = parser.parse_args()
     try:
         print(check_version(Path(__file__).resolve().parents[1], args.tag))

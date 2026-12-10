@@ -93,6 +93,26 @@ def test_outcomes_reinforce_served_items(engine):
     assert signals == ["review.first-pass", "change.closed"]
 
 
+def test_an_item_flagged_on_a_change_earns_nothing_from_its_success(engine):
+    engine.ingest(history())
+    good, bad = item_ids(engine, "pitfall")[:2]
+    engine.ingest([ev("recall.served", {"items": [{"id": good, "rank": 0}, {"id": bad, "rank": 0}]}, change="C-5"),
+                   ev("feedback", {"item": bad, "verdict": "misleading"}),
+                   ev("review.recorded", {"verdict": "pass", "attempt": 1}, change="C-5"),
+                   ev("change.closed", {"closed_by": "human"}, change="C-5")])
+    assert engine.state.item(good)["alpha"] > 2.9
+    assert engine.state.item(bad)["alpha"] == 1.0 and engine.state.item(bad)["beta"] > 2.9   # closing decays a little
+    # a flag given before the item was served to a change does not taint that change
+    engine.ingest([ev("recall.served", {"items": [{"id": bad, "rank": 0}]}, change="C-6"),
+                   ev("change.closed", {"closed_by": "human"}, change="C-6")])
+    assert engine.state.item(bad)["alpha"] > 1.5
+    # helpful after misleading on the same change restores its credit
+    engine.ingest([ev("recall.served", {"items": [{"id": good, "rank": 0}]}, change="C-7"),
+                   ev("feedback", {"item": good, "verdict": "misleading"}),
+                   ev("feedback", {"item": good, "verdict": "helpful"})])
+    assert engine.state.flagged_on("C-7", good) is False
+
+
 def test_blocked_review_and_regression_are_weak_negatives(engine):
     engine.ingest(history())
     pitfall = item_ids(engine, "pitfall")[0]
@@ -225,6 +245,29 @@ def test_promotion_turns_members_into_pointers(engine):
     assert engine.proposals({})["proposals"] == []
 
 
+def test_round_lessons_noted_outside_changes_recur_into_a_proposal(engine):
+    texts = ["Give UI and API tasks to separate workers; a shared worker stalled on context.",
+             "Give UI and API tasks to separate workers again; a shared worker stalled on context.",
+             "Give the UI and API tasks to separate workers; the shared worker stalled on context."]
+    engine.ingest([note("round-lesson", text) for text in texts]
+                  + [note("round-lesson", texts[0], about=["docs/round.md"])])   # linked: never joins them
+    lessons = item_ids(engine, "round-lesson")
+    engine.feedback({"item": lessons[0], "verdict": "helpful"})
+    assert engine.proposals({})["proposals"] == []   # mean utility still too low
+    engine.ingest([note("round-lesson", "Kept: separate workers for UI and API.", refers=lessons[2], outcome="kept")])
+    proposals = engine.proposals({})["proposals"]
+    assert len(proposals) == 1
+    p = proposals[0]
+    assert p["home"] == "round-guidance" and sorted(p["supersedes"]) == sorted(lessons[:3])
+    assert p["evidence"] == sorted(lessons[:3])   # each lesson noted outside a change is its own occasion
+    assert item_ids(engine, "round-lesson") == lessons   # a trial result is credit, not a new lesson
+    before = engine.state.item(lessons[3])["beta"]
+    engine.ingest([note("round-lesson", "Reverted: no time saved.", refers=lessons[3], outcome="reverted")])
+    assert engine.state.item(lessons[3])["beta"] == before + 1.5
+    bad = engine.ingest([note("round-lesson", "?", refers=lessons[3], outcome="maybe")])
+    assert bad["accepted"] == 0 and "kept or reverted" in bad["rejected"][0]["error"]
+
+
 def test_rejected_proposal_returns_only_with_new_evidence(engine):
     engine.ingest(history())
     for pitfall in item_ids(engine, "pitfall"):
@@ -256,12 +299,45 @@ def test_team_scope_refuses_preferences(engine):
     assert out["accepted"] == 0 and "local-scope" in out["rejected"][0]["error"]
 
 
-def test_query_admits_items_only_when_the_selection_reaches_no_memory(engine):
+def test_the_query_reaches_past_the_structural_gate_only_for_close_matches(engine):
     engine.ingest([note("pitfall", "Tax rounding happens per line before summing.", about=["src/tax.py"], change="C-1"),
                    note("tool-quirk", "Export tests need TZ=UTC.", about=["tests/test_export.py"], change="C-2")])
     fresh = engine.recall({"files": ["src/reports/new.py"], "selection": {"changes": ["C-9"]},
                            "query": "tax rounding", "budget_tokens": 500})
     assert fresh["items"] and fresh["items"][0]["text"].startswith("Tax rounding")
-    anchored = engine.recall({"files": ["tests/test_export.py"], "query": "tax rounding", "budget_tokens": 500})
-    assert [i["text"] for i in anchored["items"]] == ["Export tests need TZ=UTC."]   # structure still gates
+    unrelated = engine.recall({"files": ["src/reports/new.py"], "selection": {"changes": ["C-9"]},
+                               "query": "order book depth chart", "budget_tokens": 500})
+    assert unrelated["items"] == []   # the query alone admits only what it relates to
+    strong = engine.recall({"files": ["tests/test_export.py"], "query": "tax rounding", "budget_tokens": 500})
+    assert [i["text"] for i in strong["items"]] == ["Tax rounding happens per line before summing.",
+                                                    "Export tests need TZ=UTC."]
+    weak = engine.recall({"files": ["tests/test_export.py"], "query": "export timezone", "budget_tokens": 500})
+    assert [i["text"] for i in weak["items"]] == ["Export tests need TZ=UTC."]   # anchored elsewhere stays out
     assert engine.recall({"files": ["src/reports/new.py"], "budget_tokens": 500})["items"] == []
+
+
+def test_unlinked_lessons_reach_a_change_scoped_recall(engine):
+    engine.ingest(history() + [
+        note("round-lesson", "Give UI and API tasks to separate workers; a shared worker stalled twice."),
+        note("tool-quirk", "The test runner needs --pool=forks under WSL or it hangs.", change="C-1")])
+    texts = lambda got: [i["text"] for i in got["items"]]
+    wsl = recall(engine, query="test runner hangs under WSL")
+    assert "The test runner needs --pool=forks under WSL or it hangs." in texts(wsl)
+    assert not any("separate workers" in t for t in texts(wsl))   # unrelated to the query
+    split = recall(engine, intent="coordinate", query="separate workers for UI and API tasks")
+    assert texts(split)[0].startswith("Give UI and API tasks")
+    bare = engine.recall({"intent": "coordinate", "budget_tokens": 4000})
+    assert [i["kind"] for i in bare["items"]] == ["round-lesson"]   # no selection, no query: what the intent weighs most
+    anchored = recall(engine)
+    assert {i["kind"] for i in anchored["items"]} == {"pitfall", "tool-quirk"}
+    assert "The test runner needs --pool=forks under WSL or it hangs." in texts(anchored)
+
+
+def test_outside_items_are_capped(engine):
+    from owm.recall import OUTSIDE_MAX
+    topics = ["Start the e2e suite last", "Brief workers with doc sections", "Review only the diff",
+              "Pin the database image", "Batch migrations per round", "Seed the market before load tests",
+              "Rotate the review model", "Cap worker sessions at 200k tokens", "Run lint before the type check"]
+    engine.ingest([note("round-lesson", f"{topic}; it saved time in round {i}.") for i, topic in enumerate(topics)])
+    got = engine.recall({"intent": "coordinate", "budget_tokens": 4000})
+    assert len(got["items"]) == OUTSIDE_MAX

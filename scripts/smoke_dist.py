@@ -1,6 +1,6 @@
 """Install each built distribution with uv, outside the checkout, and exercise the real `owm` executable.
 
-    python scripts/smoke_dist.py dist --expected-version 0.2.2
+    python scripts/smoke_dist.py dist --expected-version 0.2.3
 """
 
 import argparse

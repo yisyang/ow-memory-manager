@@ -3,9 +3,13 @@
 score = relevance × (ppr / peak)^0.3 × utility × freshness × intent prior
 
 - Structural seeds (request files, needs, changes) gate the candidates: an item is a
-  candidate only if a 2-hop expansion from them reaches it. Query hits add seed mass but
-  never admit an item on their own, unless the structural seeds reach no memory at all
-  (new files, a fresh change): then the query alone admits candidates.
+  candidate if a 2-hop expansion from them reaches it. When the structural seeds reach no
+  memory at all (new files, a fresh change), the query alone admits candidates whose
+  similarity to it is at least RELATED.
+- Outside that gate, at most OUTSIDE_MAX items are admitted with a fixed graph factor:
+  unlinked items (no path or need anchor: round lessons, general tool quirks) that the
+  query relates to, any item the query matches strongly, and, without a query, unlinked
+  items of the kinds the intent weighs most.
 - relevance is 0.1 + 0.9 × cosine(query, item) when there is a query, else 1.
 - utility is the Beta posterior mean plus a small exploration bonus for unproven items.
 - Stale, archived and forgotten items are never served; pointers are served without text.
@@ -44,6 +48,11 @@ MAX_NODES = 3000
 GRAPH_EXPONENT = 0.3
 QUERY_SEED = 0.3
 QUERY_K = 50
+RELATED = 0.3            # query similarity that admits an unlinked item (an embedder may override)
+STRONG = 0.6             # query similarity that admits an item anchored elsewhere
+OUTSIDE_GRAPH = 0.5      # graph factor for items admitted outside the structural gate
+OUTSIDE_MAX = 5
+OUTSIDE_PRIOR = 0.9      # without a query, unlinked items of kinds the intent weighs at least this much
 DIVERSITY = 0.9          # skip an item this similar to one already chosen
 CONTESTED_FACTOR = 0.5
 DIGEST_CHANGED = 0.8
@@ -147,10 +156,12 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
 
     qvec = embedder.embed(req["query"]) if req["query"] else None
     query_seeds: dict[str, float] = {}
+    query_sims: dict[str, float] = {}
     if qvec is not None:
         for nid, sim in store.vector_search(qvec, QUERY_K):
             if nid.startswith("m-") and sim > 0:
                 query_seeds[nid] = max(query_seeds.get(nid, 0.0), QUERY_SEED * sim)
+                query_sims[nid] = max(query_sims.get(nid, 0.0), sim)
         hits = store.text_search(req["query"], QUERY_K)
         peak = max((s for _, s in hits), default=0.0)
         for nid, s in hits:
@@ -159,16 +170,20 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
 
     reached, edges = expand(store, structural) if structural else (set(), set())
     q_reached, q_edges = expand(store, query_seeds, hops=1) if query_seeds else (set(), set())
-    gate = reached if any(n.startswith("m-") for n in reached) else q_reached
+    query_gated = not any(n.startswith("m-") for n in reached)
+    gate = q_reached if query_gated else reached
+    related = getattr(embedder, "related", RELATED)
     seeds = dict(query_seeds)
     for k, v in structural.items():
         seeds[k] = seeds.get(k, 0.0) + v
-    candidates = sorted(n for n in gate if n.startswith("m-"))
-    ppr = personalized_pagerank(edges | q_edges, seeds) if seeds and candidates else {}
-    peak = max((ppr.get(c, 0.0) for c in candidates), default=0.0)
-
     prior = INTENT_PRIOR[req["intent"]]
-    scored = []
+    gated = sorted(n for n in gate if n.startswith("m-"))
+    outside = outside_candidates(state, embedder, set(gated), query_sims, qvec is not None, prior)
+    candidates = gated + outside
+    ppr = personalized_pagerank(edges | q_edges, seeds) if seeds and gated else {}
+    peak = max((ppr.get(c, 0.0) for c in gated), default=0.0)
+
+    scored, extra = [], []
     for item_id in candidates:
         row = state.item(item_id)
         if row is None or row["archived"] or row["stale"]:
@@ -177,8 +192,14 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
         if root is not None and anchors["path"] and not any((root / p).exists() for p in anchors["path"]):
             continue   # every anchor path is gone from the working tree: stale
         text = row["text"]
-        relevance = (0.1 + 0.9 * max(cosine(qvec, embedder.embed(text)), 0.0)) if qvec is not None else 1.0
-        graph = (ppr.get(item_id, 0.0) / peak) ** GRAPH_EXPONENT if peak > 0 else 0.0
+        sim = cosine(qvec, embedder.embed(text)) if qvec is not None else None
+        if sim is not None and sim < related and query_gated and item_id not in outside:
+            continue   # the query alone admits only what it relates to
+        relevance = (0.1 + 0.9 * max(sim, 0.0)) if sim is not None else 1.0
+        if item_id in outside:
+            graph = OUTSIDE_GRAPH
+        else:
+            graph = (ppr.get(item_id, 0.0) / peak) ** GRAPH_EXPONENT if peak > 0 else 0.0
         alpha, beta = row["alpha"], row["beta"]
         evidence = alpha + beta - 2.0
         utility = alpha / (alpha + beta) + 0.1 / (1.0 + max(evidence, 0.0))
@@ -189,8 +210,9 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
             score *= CONTESTED_FACTOR
         if score <= 0:
             continue
-        scored.append((round(score, 6), item_id, row, anchors))
-    scored.sort(key=lambda s: (-s[0], s[1]))
+        (extra if item_id in outside else scored).append((round(score, 6), item_id, row, anchors))
+    extra.sort(key=lambda s: (-s[0], s[1]))
+    scored = sorted(scored + extra[:OUTSIDE_MAX], key=lambda s: (-s[0], s[1]))
 
     items, chosen_vecs, pointers, spent = [], [], set(), 0
     for score, item_id, row, anchors in scored:
@@ -229,6 +251,23 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
 
     return {"items": items, "retrieve_hints": hints, "related_paths": related_paths(state, req["files"]),
             "provider": provider}
+
+
+def outside_candidates(state, embedder, gated, query_sims, has_query, prior) -> list[str]:
+    """Items the structural gate missed that still belong in this recall, before scoring."""
+    unlinked = {r["id"] for r in state.all(
+        "SELECT id FROM items WHERE archived = 0 AND stale = 0 AND id NOT IN "
+        "(SELECT item FROM anchors WHERE kind IN ('path', 'need'))")}
+    if has_query:
+        related = getattr(embedder, "related", RELATED)
+        strong = getattr(embedder, "strong", STRONG)
+        picked = {i for i, sim in query_sims.items()
+                  if sim >= strong or (sim >= related and i in unlinked)}
+    else:
+        kinds = {k for k, w in prior.items() if w >= OUTSIDE_PRIOR}
+        picked = {r["id"] for r in state.all("SELECT id, kind FROM items WHERE archived = 0 AND stale = 0")
+                  if r["id"] in unlinked and r["kind"] in kinds}
+    return sorted(picked - gated)
 
 
 def related_paths(state, files, limit=10, min_count=2):

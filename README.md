@@ -57,15 +57,21 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   change or `rebuild`, builds a fresh store next to the old one and swaps it in.
 - **Recall** seeds the graph from the request's files, needs and changes, expands 2
   hops (capped at 3,000 nodes) and runs personalized PageRank in Python. Query hits
-  add seed mass but can't admit an item that the anchors don't reach, unless the
-  anchors reach no memory at all (new files, a fresh change); then the query alone
-  admits candidates. Score =
+  add seed mass. When the anchors reach no memory at all (new files, a fresh change),
+  the query alone admits candidates that it relates to. Otherwise up to 5 items outside the anchors' reach
+  are admitted with a fixed graph factor of 0.5: unlinked items (no path or need
+  anchor, such as round lessons and general tool quirks) that the query relates to,
+  items anchored elsewhere that it matches strongly, and, without a query, unlinked
+  items of the kinds the intent weighs most. Score =
   relevance × (ppr/peak)^0.3 × utility × freshness × intent prior. Recall then removes
   near-duplicates and packs results into the token budget, breaking ties by id, so the
   result is deterministic.
 - **Learning** comes from outcomes only (`projector.py` `SIGNALS`):
   - A first-pass review, or a change closed by a human or the factory, credits the
-    items served to it, weighted by rank.
+    items served to it, weighted by rank, except an item whose latest feedback since
+    it was served to that change is `misleading` or `wrong`.
+  - A round-lesson note with `refers` (an item id) and `outcome` (`kept` or
+    `reverted`) credits or debits that lesson; it is not stored as a lesson itself.
   - Blocked reviews and review → in-progress regressions are weak negatives.
   - A plan miss penalizes served items whose anchors overlap it.
   - Fast-forward closure credits only pitfalls and tool quirks.
@@ -78,8 +84,9 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   - LadybugDB keeps deleted text in its file. `forget` therefore reports
     `erasure: pending` and starts a detached `owm compact`, which rebuilds the graph
     store. `status` then reports `done`.
-- **Promotion** clusters similar observations of one kind that share an anchor
-  across at least k changes, have mean utility ≥ 0.65 and include nothing contested.
+- **Promotion** clusters similar observations of one kind that share an anchor, or
+  that both have none, across at least k occasions (changes; a lesson noted outside
+  any change counts as its own), with mean utility ≥ 0.65 and nothing contested.
   `resolve … promoted` turns the members into one pointer to the destination. A
   rejection holds until the cluster spans more changes.
 
@@ -97,8 +104,10 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   lexical hashed bag of words. `OWM_EMBEDDER=hash` forces the fallback;
   `OWM_EMBEDDER=potion-base-8M` requires the model and fails if it is missing.
   `OWM_MODEL_DIR` moves the model root. Changing embedders rebuilds the graph.
-- Each embedder declares its proposal-clustering threshold: 0.4 for hash, 0.75 for
-  potion. Restatements of one lesson score 0.80–0.91 with potion; distinct lessons
+- Each embedder declares its proposal-clustering threshold (0.4 for hash, 0.75 for
+  potion) and the query similarity that admits an item outside the anchors' reach:
+  0.15 / 0.3 for an unlinked item, 0.4 / 0.6 for one anchored elsewhere. A query and
+  the lesson it describes score 0.72–0.81 with potion; unrelated pairs stay under 0.25. Restatements of one lesson score 0.80–0.91 with potion; distinct lessons
   about the same area score 0.22–0.42.
 - On OpenWish's memory evaluation (`evals/memory/run.py`), potion recalled every
   expected lesson against 0.8 for hash, ranked the right lesson first for

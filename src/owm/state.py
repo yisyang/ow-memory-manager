@@ -132,6 +132,15 @@ class State:
         return [r["item"] for r in self.all("SELECT item FROM anchors WHERE kind = ? AND value = ? ORDER BY item",
                                             (kind, value))]
 
+    def flagged_on(self, change, item) -> bool:
+        """Whether the last feedback on item since it was first served to change says it misled."""
+        row = self.one(
+            "SELECT c.signal FROM credits c JOIN events e ON e.id = c.event "
+            "WHERE c.item = ? AND c.signal LIKE 'feedback.%' AND e.seq > "
+            "(SELECT MIN(e2.seq) FROM served s JOIN events e2 ON e2.id = s.event WHERE s.change = ? AND s.item = ?) "
+            "ORDER BY e.seq DESC LIMIT 1", (item, change, item))
+        return row is not None and row["signal"] in ("feedback.misleading", "feedback.wrong")
+
     def served_for(self, change) -> dict[str, int]:
         rows = self.all("SELECT s.item, MIN(s.rank) AS rank FROM served s JOIN items i ON i.id = s.item "
                         "WHERE s.change = ? GROUP BY s.item ORDER BY s.item", (change,))

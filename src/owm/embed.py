@@ -43,6 +43,8 @@ class HashEmbedder:
     model_id = "hash-bow-256/1"
     dim = 256
     similar = 0.4    # proposal clustering threshold: lexical vectors score low even for close texts
+    related = 0.15   # recall: query similarity that admits an unlinked item
+    strong = 0.4     # recall: query similarity that admits an item anchored elsewhere
 
     def embed(self, text: str) -> list[float]:
         vec = [0.0] * self.dim
@@ -148,6 +150,8 @@ class WordPiece:
 
 class StaticEmbedder:
     similar = 0.75   # proposal clustering threshold for semantic vectors
+    related = 0.3    # recall: query similarity that admits an unlinked item
+    strong = 0.6     # recall: query similarity that admits an item anchored elsewhere
 
     def __init__(self, directory: Path, name: str, revision: str):
         directory = Path(directory)

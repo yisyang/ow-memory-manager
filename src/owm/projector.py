@@ -307,7 +307,8 @@ class Projector:
                  (change, attempt))
         for item, rank in self.s.served_for(change).items():
             if verdict == "pass" and attempt == 1:
-                self.credit(item, event, "review.first-pass", rank_weight(rank))
+                if not self.s.flagged_on(change, item):   # success never outweighs "this misled me"
+                    self.credit(item, event, "review.first-pass", rank_weight(rank))
             elif verdict == "blocked":
                 self.credit(item, event, "review.blocked", rank_weight(rank))
         return Ops()
@@ -321,6 +322,8 @@ class Projector:
             kind = self.s.item(item)["kind"]
             if closed_by == "fast-forward" and kind not in EXECUTION_KINDS:
                 continue   # fast-forward is acceptance of execution, never of intent
+            if self.s.flagged_on(change, item):
+                continue   # an item flagged as misleading on this change earns nothing from its success
             self.credit(item, event, "change.closed", rank_weight(rank))
         self.s.x("UPDATE items SET alpha = 1 + ? * (alpha - 1), beta = 1 + ? * (beta - 1), "
                  "closed_seen = closed_seen + 1 WHERE seq < ?", (GAMMA, GAMMA, seq))
@@ -370,6 +373,14 @@ class Projector:
         text = text.strip()
         if len(text) > MAX_TEXT:
             raise RequestError(f"observation text exceeds {MAX_TEXT} characters")
+        if kind == "round-lesson" and (data.get("refers") is not None or data.get("outcome") is not None):
+            # the trial result of an earlier lesson: credit that lesson, store nothing new
+            refers, outcome = _str(data.get("refers"), "refers"), data.get("outcome")
+            if outcome not in ("kept", "reverted"):
+                raise RequestError("round-lesson outcome must be kept or reverted")
+            if self.s.item(refers) is not None:
+                self.credit(refers, event, f"round-lesson.{outcome}")
+            return Ops()
         paths = sorted({clean_path(p) for p in _list(data.get("about"), "about")})
         needs = sorted({_str(n, "need") for n in _list(subject.get("needs"), "needs") + _list(data.get("needs"), "needs")})
         change = self._change(event, required=False)
@@ -388,9 +399,6 @@ class Projector:
                 theirs = self.s.anchors(other)
                 if set(theirs["path"]) & set(paths) or set(theirs["need"]) & set(needs):
                     self.credit(other, event, "plan-miss", rank_weight(rank))
-        if kind == "round-lesson" and isinstance(data.get("refers"), str) and data.get("outcome") in ("kept", "reverted"):
-            if self.s.item(data["refers"]) is not None:
-                self.credit(data["refers"], event, f"round-lesson.{data['outcome']}")
         return self.item_ops(item)
 
     def on_feedback(self, seq, event):
