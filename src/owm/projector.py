@@ -378,8 +378,9 @@ class Projector:
             refers, outcome = _str(data.get("refers"), "refers"), data.get("outcome")
             if outcome not in ("kept", "reverted"):
                 raise RequestError("round-lesson outcome must be kept or reverted")
-            if self.s.item(refers) is not None:
-                self.credit(refers, event, f"round-lesson.{outcome}")
+            if self.s.item(refers) is None:
+                raise RequestError(f"round-lesson refers to unknown item {refers}")
+            self.credit(refers, event, f"round-lesson.{outcome}")
             return Ops()
         paths = sorted({clean_path(p) for p in _list(data.get("about"), "about")})
         needs = sorted({_str(n, "need") for n in _list(subject.get("needs"), "needs") + _list(data.get("needs"), "needs")})

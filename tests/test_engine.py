@@ -1,6 +1,7 @@
 """Recall, learning, forgetting and promotion, in process, on both graph stores."""
 
 from conftest import PROJECT, ev, history, item_ids, note
+from owm.projector import item_id_for
 
 REQ = {"contract": 1, "project": PROJECT, "intent": "implement", "files": ["src/billing/invoice.py"],
        "selection": {"needs": ["N-1"]}, "budget_tokens": 4000}
@@ -13,7 +14,9 @@ def recall(engine, **over):
 def test_ingest_is_idempotent(engine):
     events = history()
     first = engine.ingest(events)
+    items = first.pop("items")
     assert first == {"accepted": len(events), "duplicates": 0, "rejected": []}
+    assert sorted(items.values()) == sorted(item_ids(engine))
     again = engine.ingest(events)
     assert again == {"accepted": 0, "duplicates": len(events), "rejected": []}
     assert len(item_ids(engine)) == 4
@@ -25,6 +28,7 @@ def test_invalid_events_are_rejected_individually(engine):
            {**note("pitfall", "w"), "project": "other"}, {**note("pitfall", "w"), "type": "owm.forget"}]
     out = engine.ingest([good] + bad)
     assert out["accepted"] == 1 and len(out["rejected"]) == 5
+    assert out["items"] == {good["id"]: item_id_for(good["id"])}   # so `ow memory note` can print it
 
 
 def test_secrets_are_redacted_before_storage(engine):
@@ -266,6 +270,8 @@ def test_round_lessons_noted_outside_changes_recur_into_a_proposal(engine):
     assert engine.state.item(lessons[3])["beta"] == before + 1.5
     bad = engine.ingest([note("round-lesson", "?", refers=lessons[3], outcome="maybe")])
     assert bad["accepted"] == 0 and "kept or reverted" in bad["rejected"][0]["error"]
+    lost = engine.ingest([note("round-lesson", "Kept.", refers="m-0000000000000000", outcome="kept")])
+    assert lost["accepted"] == 0 and "unknown item" in lost["rejected"][0]["error"]
 
 
 def test_rejected_proposal_returns_only_with_new_evidence(engine):

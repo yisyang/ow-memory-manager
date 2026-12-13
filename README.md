@@ -24,7 +24,7 @@ unavailable (project locked, extension missing), and 1 for any other failure.
 | Operation | Request (besides `contract`, `project`) | Response |
 |---|---|---|
 | `handshake` | optional `root`, `scope` | `contract, provider, version, capabilities, model_calls, data_leaves_machine` |
-| `ingest` | `events: [envelope…]` | `accepted, duplicates, rejected[{id, error}]` |
+| `ingest` | `events: [envelope…]` | `accepted, duplicates, rejected[{id, error}]`, and `items{event ID: item ID}` for new observations |
 | `recall` | `intent, selection{changes,needs,task}, files, query, need_digests, retrieve, budget_tokens` | `items, retrieve_hints, related_paths, provider` |
 | `feedback` | `item, verdict (helpful/misleading/wrong), reason`, or `event` | `recorded, item{id,status,alpha,beta}` |
 | `forget` | `ids` / `about` (path or directory) / `change` / `all: true` | `forgotten, cascaded, erasure (done/pending)` |

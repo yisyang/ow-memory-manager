@@ -23,7 +23,7 @@ from . import recall as recall_mod
 from .embed import default_embedder
 from .errors import RequestError, Unavailable
 from .paths import clean_path, project_dir
-from .projector import INTERNAL_TYPES, Projector, sanitize, touched_entities, validate_envelope
+from .projector import INTERNAL_TYPES, Projector, item_id_for, sanitize, touched_entities, validate_envelope
 from .state import State
 from .store import backend_name, open_store
 
@@ -148,7 +148,7 @@ class Engine:
     def ingest(self, events: list, *, internal: bool = False) -> dict:
         if not isinstance(events, list):
             raise RequestError("events must be a list")
-        accepted, duplicates, rejected, dirty = [], 0, [], set()
+        accepted, duplicates, rejected, dirty, items = [], 0, [], set(), {}
         self.store   # open, or rebuild if out of step, before the projection moves on
         self.state.begin()
         try:
@@ -176,6 +176,8 @@ class Engine:
                     continue
                 dirty |= touched_entities(ops)
                 accepted.append(event["id"])
+                if event.get("type") == "observation" and self.state.item(item_id_for(event["id"])) is not None:
+                    items[event["id"]] = item_id_for(event["id"])
                 if event.get("head"):
                     self.state.put("head", event["head"])
                 self.state.put("projected_seq", seq)
@@ -186,7 +188,8 @@ class Engine:
         if accepted:
             self._store.apply([self.projector.entity_ops(dirty)] if dirty else [])
             self._write_marker()
-        return {"accepted": len(accepted), "duplicates": duplicates, "rejected": rejected}
+        out = {"accepted": len(accepted), "duplicates": duplicates, "rejected": rejected}
+        return {**out, "items": items} if items else out
 
     # ---------------------------------------------------------------- operations
     def recall(self, req: dict) -> dict:
