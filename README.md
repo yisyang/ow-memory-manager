@@ -1,7 +1,7 @@
 # owm — OpenWish memory manager
 
 `owm` is the reference memory provider for OpenWish. It speaks the `ow-memory/1`
-contract (`open-wish/docs/proposals/memory-contract.md`): OW sends it outcome events
+contract (`open-wish/docs/memory-contract.md`): OW sends it outcome events
 and observations, asks it for recall, and can forget, export and promote what it
 learns. It makes no model calls and keeps all data on the machine.
 
@@ -63,24 +63,36 @@ events ──► SQLite event log (source of truth, dedup by id, tombstones)
   anchor, such as round lessons and general tool quirks) that the query relates to,
   items anchored elsewhere that it matches strongly, and, without a query, unlinked
   items of the kinds the intent weighs most. Score =
-  relevance × (ppr/peak)^0.3 × utility × freshness × intent prior. Recall then removes
-  near-duplicates and packs results into the token budget, breaking ties by id, so the
-  result is deterministic.
+  relevance × (ppr/peak)^0.3 × utility × freshness × intent prior. Relevance takes
+  the larger of embedding similarity and the share of query words matched, weighted
+  by rarity across live notes. Exact phrases, matching files and a direct need or
+  change match each add weight. Words only rank admitted candidates. This helps
+  with nicknames and numbered trials without admitting unrelated word matches.
+  Recall drops copies with identical text, keeping look-alike notes about
+  distinct projects, and packs results into the budget, breaking ties by id.
+  Its candidate estimate is `ceil(UTF-8 text bytes / 3) + 16` per item. OW applies
+  the final budget to rendered text, including labels and citations.
 - **Learning** comes from outcomes only (`projector.py` `SIGNALS`):
   - A first-pass review, or a change closed by a human or the factory, credits the
     items served to it, weighted by rank, except an item whose latest feedback since
     it was served to that change is `misleading` or `wrong`.
   - A round-lesson note with `refers` (an item id) and `outcome` (`kept` or
     `reverted`) credits or debits that lesson; it is not stored as a lesson itself.
+    Ingest rejects a trial targeting anything but a round lesson, feedback on an
+    unknown item, or resolution of a proposal that is no longer pending.
+    Rebuild preserves credit from already accepted legacy trial results.
   - Blocked reviews and review → in-progress regressions are weak negatives.
   - A plan miss penalizes served items whose anchors overlap it.
   - Fast-forward closure credits only pitfalls and tool quirks.
   - Decay (γ = 0.97) runs per closed change, not per day. Items whose utility stays
     under 0.3 after 5 closed changes are archived.
 - **Forgetting**:
-  - The item and its derived proposals are deleted at once. The source event becomes
-    a tombstone, so outbox redelivery stays forgotten.
-  - SQLite text is erased with `secure_delete` and `VACUUM`.
+  - One SQLite transaction deletes the item and derived proposals, tombstones
+    observations and trial results, and scrubs feedback reasons and historical
+    proposal statements. Event IDs still deduplicate retries; proposal membership
+    still replays promotions on surviving items.
+  - SQLite uses `secure_delete` for immediate erasure. Old stores and imported
+    exports are checked for copies left by earlier forgets.
   - LadybugDB keeps deleted text in its file. `forget` therefore reports
     `erasure: pending` and starts a detached `owm compact`, which rebuilds the graph
     store. `status` then reports `done`.
@@ -160,8 +172,9 @@ suite covers both graph stores:
 
 - Embedder output is not yet checked number for number against the model2vec
   library; tests cover the tokenizer rules, pooling and semantic separation.
-- Anchor renames in `HEAD` are not followed. Items whose anchor paths are all missing
-  under `root` are treated as stale at recall.
+- Anchor renames in `HEAD` are not followed. Recall omits missing paths in the
+  requesting checkout and skips items whose paths are all gone or whose promotion
+  destination is missing. This does not change the anchors in other worktrees.
 - Positive credit from `check.result` (a check the item warned about now passes) is
   recorded but not credited.
 - Repository content is not indexed; recall uses events and observations only.

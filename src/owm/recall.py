@@ -10,17 +10,18 @@ score = relevance × (ppr / peak)^0.3 × utility × freshness × intent prior
   unlinked items (no path or need anchor: round lessons, general tool quirks) that the
   query relates to, any item the query matches strongly, and, without a query, unlinked
   items of the kinds the intent weighs most.
-- relevance is 0.1 + 0.9 × cosine(query, item) when there is a query, else 1.
+- Relevance uses the stronger of semantic similarity and distinctive word coverage.
+  Direct anchors and exact phrases get a bonus. Words only rank candidates, never admit them.
 - utility is the Beta posterior mean plus a small exploration bonus for unproven items.
 - Stale, archived and forgotten items are never served; pointers are served without text.
 """
 
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
-from .embed import cosine
+from .embed import cosine, tokens
 from .errors import RequestError
 from .paths import clean_path
 from .projector import OBS_KINDS
@@ -53,7 +54,7 @@ STRONG = 0.6             # query similarity that admits an item anchored elsewhe
 OUTSIDE_GRAPH = 0.5      # graph factor for items admitted outside the structural gate
 OUTSIDE_MAX = 5
 OUTSIDE_PRIOR = 0.9      # without a query, unlinked items of kinds the intent weighs at least this much
-DIVERSITY = 0.9          # skip an item this similar to one already chosen
+DIRECT_MATCH = 1.5       # direct matches over diffuse graph or word matches
 CONTESTED_FACTOR = 0.5
 DIGEST_CHANGED = 0.8
 DEFAULT_BUDGET = 4000
@@ -61,7 +62,7 @@ MAX_BUDGET = 64000
 
 
 def estimate_tokens(text: str) -> int:
-    return len(text) // 4 + 16
+    return (len(text.encode("utf-8")) + 2) // 3 + 16
 
 
 def validate(req: dict) -> dict:
@@ -144,6 +145,43 @@ def expand(store, seeds, hops=HOPS):
     return reached, edges
 
 
+def word_matches(state, query: str) -> dict[str, float]:
+    """Share of the query's known words, weighted by rarity across live notes.
+
+    Mean pooling dilutes a nickname like IFF in a long folder description. Count
+    each word once per note; keep only matches, not a second copy of the corpus.
+    """
+    words = {w for w in tokens(query) if len(w) > 1}
+    if not words:
+        return {}
+    rows = state.all("SELECT id, text FROM items WHERE archived = 0 AND stale = 0")
+    matches, counts = {}, Counter()
+    for row in rows:
+        common = words.intersection(tokens(row["text"]))
+        if common:
+            matches[row["id"]] = common
+            counts.update(common)
+    weights = {w: math.log((len(rows) + 1) / n) for w, n in counts.items()}
+    total = math.fsum(weights.values())
+    return {i: math.fsum(weights[w] for w in common) / total for i, common in matches.items()}
+
+
+def live_candidate(state, item_id, root):
+    """Check anchors in this checkout only; never change the shared projection."""
+    row = state.item(item_id)
+    if row is None or row["archived"] or row["stale"]:
+        return None
+    anchors = state.anchors(item_id)
+    if root is not None:
+        if row["pointer"] and not (root / row["pointer"]).exists():
+            return None
+        if anchors["path"]:
+            anchors["path"] = [p for p in anchors["path"] if (root / p).exists()]
+            if not anchors["path"] and not row["pointer"]:
+                return None
+    return row, anchors
+
+
 def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict) -> dict:
     req = validate(raw)
     structural = {}
@@ -170,32 +208,43 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
 
     reached, edges = expand(store, structural) if structural else (set(), set())
     q_reached, q_edges = expand(store, query_seeds, hops=1) if query_seeds else (set(), set())
-    query_gated = not any(n.startswith("m-") for n in reached)
-    gate = q_reached if query_gated else reached
+    # A stale graph node must not disable query fallback for a fresh task.
+    live = {n: candidate for n in sorted(reached) if n.startswith("m-")
+            and (candidate := live_candidate(state, n, root))}
+    query_gated = not live
     related = getattr(embedder, "related", RELATED)
     seeds = dict(query_seeds)
     for k, v in structural.items():
         seeds[k] = seeds.get(k, 0.0) + v
     prior = INTENT_PRIOR[req["intent"]]
-    gated = sorted(n for n in gate if n.startswith("m-"))
+    gated = sorted(n for n in q_reached if n.startswith("m-")) if query_gated else list(live)
     outside = outside_candidates(state, embedder, set(gated), query_sims, qvec is not None, prior)
     candidates = gated + outside
+    lexical = word_matches(state, req["query"]) if candidates and req["query"] else {}
+    words = tokens(req["query"])
+    phrase = f" {' '.join(words)} " if len(words) > 1 else None
+    task_files = set(req["files"])
+    needs, changes = set(req["needs"]), set(req["changes"])
     ppr = personalized_pagerank(edges | q_edges, seeds) if seeds and gated else {}
     peak = max((ppr.get(c, 0.0) for c in gated), default=0.0)
 
     scored, extra = [], []
     for item_id in candidates:
-        row = state.item(item_id)
-        if row is None or row["archived"] or row["stale"]:
+        candidate = live.get(item_id) or live_candidate(state, item_id, root)
+        if not candidate:
             continue
-        anchors = state.anchors(item_id)
-        if root is not None and anchors["path"] and not any((root / p).exists() for p in anchors["path"]):
-            continue   # every anchor path is gone from the working tree: stale
+        row, anchors = candidate
         text = row["text"]
         sim = cosine(qvec, embedder.embed(text)) if qvec is not None else None
         if sim is not None and sim < related and query_gated and item_id not in outside:
             continue   # the query alone admits only what it relates to
-        relevance = (0.1 + 0.9 * max(sim, 0.0)) if sim is not None else 1.0
+        relevance = (0.1 + 0.9 * max(sim, lexical.get(item_id, 0.0))) if sim is not None else 1.0
+        if task_files.intersection(anchors["path"]):
+            relevance *= DIRECT_MATCH
+        if needs.intersection(anchors["need"]) or changes.intersection(anchors["change"]):
+            relevance *= DIRECT_MATCH
+        if phrase and phrase in f" {' '.join(tokens(text))} ":
+            relevance *= DIRECT_MATCH
         if item_id in outside:
             graph = OUTSIDE_GRAPH
         else:
@@ -214,20 +263,21 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
     extra.sort(key=lambda s: (-s[0], s[1]))
     scored = sorted(scored + extra[:OUTSIDE_MAX], key=lambda s: (-s[0], s[1]))
 
-    items, chosen_vecs, pointers, spent = [], [], set(), 0
+    items, chosen_texts, pointers, spent = [], set(), set(), 0
     for score, item_id, row, anchors in scored:
         pointer = row["pointer"]
         if pointer in pointers:
             continue   # one pointer per promoted destination
         text = f"Promoted to {pointer}; read it there." if pointer else row["text"]
-        vec = embedder.embed(row["text"])
-        if any(cosine(vec, v) > DIVERSITY for v in chosen_vecs):
+        # Embeddings can be nearly identical for conflicting flags, project names
+        # or numbers. Only collapse copies of the same rendered text.
+        if text in chosen_texts:
             continue
         cost = estimate_tokens(text)
         if spent + cost > req["budget"]:
             continue
         spent += cost
-        chosen_vecs.append(vec)
+        chosen_texts.add(text)
         if pointer:
             pointers.add(pointer)
         items.append(_render(state, row, anchors, text, score, cost))

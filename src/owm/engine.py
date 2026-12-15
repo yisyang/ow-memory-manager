@@ -66,6 +66,17 @@ class Engine:
         self.backend = backend_name()
         self.projector = Projector(self.state, self.embedder, self.state.get("scope", "local"))
         self._store = None
+        if not self.state.get("forget_scrubbed"):
+            self.state.begin()
+            try:
+                if self._scrub_history():
+                    self._replay_projection()
+                self.state.put("forget_scrubbed", True)
+                self.state.commit()
+            except BaseException:
+                self.state.rollback()
+                self.close()
+                raise
 
     # ---------------------------------------------------------------- lifecycle
     def close(self):
@@ -165,9 +176,17 @@ class Engine:
                     duplicates += 1
                     continue
                 self.state.x("SAVEPOINT ev")
+                forgetting = event["type"] == "owm.forget"
+                removed_plan_miss = False
                 try:
                     seq = self.state.append(event)
+                    if forgetting:
+                        removed_plan_miss = self._scrub(set(event["data"]["items"]))
+                        if not self._store.erases_on_delete:
+                            self.state.put("erasure_pending", True)
                     ops = self.projector.apply(seq, event)
+                    if removed_plan_miss:
+                        self._replay_projection()
                     self.state.x("RELEASE ev")
                 except RequestError as exc:
                     self.state.x("ROLLBACK TO ev")
@@ -220,13 +239,12 @@ class Engine:
             event = {"contract": CONTRACT, "id": event_id("resolution", proposal, outcome, destination),
                      "type": "resolution", "at": at, "project": self.project, "head": req.get("head"), "subject": {},
                      "data": {"proposal": proposal, "outcome": outcome, "destination": destination}}
-        data = event.get("data") or {}
-        known = self.state.one("SELECT members FROM offered WHERE id = ?", (data.get("proposal"),))
+        data = event.get("data") if isinstance(event, dict) else None
+        proposal = data.get("proposal") if isinstance(data, dict) else None
+        known = self.state.one("SELECT members FROM offered WHERE id = ?", (proposal,)) if isinstance(proposal, str) else None
         result = self.ingest([event])
         if result["rejected"]:
             raise RequestError(result["rejected"][0]["error"])
-        if known is None and result["accepted"]:
-            return {"resolved": False, "reason": "unknown or already resolved proposal"}
         members = json.loads(known["members"]) if known else []
         return {"resolved": result["accepted"] == 1, "duplicate": result["duplicates"] == 1,
                 "outcome": data.get("outcome"), "items": members}
@@ -267,53 +285,55 @@ class Engine:
             targets |= {r["id"] for r in self.state.all("SELECT id FROM items WHERE origin = ?", (change,))}
         targets = sorted(targets)
         if not targets:
-            return {"forgotten": [], "erasure": "done"}
-        cascaded = self._cascade(targets)
-        events = [r["event"] for r in self.state.all(
-            f"SELECT event FROM items WHERE id IN ({','.join('?' * len(targets))})", targets)]
+            return {"forgotten": [], "erasure": "pending" if self.state.get("erasure_pending") else "done"}
+        cascaded = sorted(p for _, p in self.projector.derived_proposals(targets))
         self.ingest([{"contract": CONTRACT, "id": "owm-forget-" + event_id(targets, self.state.last_seq()),
                       "type": "owm.forget", "at": now(), "project": self.project, "subject": {},
                       "data": {"items": targets}}], internal=True)
-        self._scrub(events, targets)
-        erasure = "done" if self._store is None or self._store.erases_on_delete else "pending"
+        erasure = "pending" if self.state.get("erasure_pending") else "done"
         if erasure == "pending":
-            self.state.put("erasure_pending", True)
             self._spawn_compact()
         return {"forgotten": targets, "cascaded": cascaded, "erasure": erasure}
 
-    def _cascade(self, targets):
-        """Remove derived records: proposals built from the items, and rejection memories that name them."""
-        dropped = []
-        for table in ("offered", "rejected"):
-            for row in self.state.all(f"SELECT id, members FROM {table}"):
-                if set(json.loads(row["members"])) & set(targets):
-                    self.state.x(f"DELETE FROM {table} WHERE id = ?", (row["id"],))
-                    dropped.append(row["id"])
-        return sorted(dropped)
-
-    def _scrub(self, observation_events, targets):
-        """Tombstone the source events (ids stay, so redelivery stays deduplicated) and erase their text."""
-        self.state.begin()
-        try:
-            for ev in observation_events:
-                row = self.state.one("SELECT payload FROM events WHERE id = ?", (ev,))
-                if row is None:
-                    continue
-                payload = json.loads(row["payload"])
+    def _scrub(self, targets):
+        """Erase content in the same SQLite transaction as the forget event and projection."""
+        removed_plan_miss = False
+        for row in self.state.all(
+            "SELECT id, type, payload FROM events WHERE forgotten = 0 AND type IN ('observation', 'feedback')"
+        ):
+            payload = json.loads(row["payload"])
+            data = payload["data"]
+            refers = data.get("refers") if data.get("kind") == "round-lesson" else None
+            if row["type"] == "observation" and (item_id_for(row["id"]) in targets or refers in targets):
+                removed_plan_miss |= data.get("kind") == "plan-miss"
                 stub = {k: payload.get(k) for k in ("contract", "id", "type", "at", "project")}
                 stub["data"] = {"forgotten": True}
-                self.state.x("UPDATE events SET payload = ?, forgotten = 1 WHERE id = ?", (json.dumps(stub), ev))
-            for row in self.state.all("SELECT id, payload FROM events WHERE type = 'feedback' AND forgotten = 0"):
-                payload = json.loads(row["payload"])
-                if (payload.get("data") or {}).get("item") in targets:
-                    payload["data"] = {"item": payload["data"]["item"], "verdict": payload["data"].get("verdict"),
-                                       "reason": ""}
-                    self.state.x("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
-            self.state.commit()
-        except BaseException:
-            self.state.rollback()
-            raise
-        self.state.x("VACUUM")
+                self.state.x("UPDATE events SET payload = ?, forgotten = 1 WHERE id = ?", (json.dumps(stub), row["id"]))
+            elif row["type"] == "feedback" and data.get("item") in targets:
+                payload["data"] = {"item": data["item"], "verdict": data.get("verdict"), "reason": ""}
+                self.state.x("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
+        self._scrub_offers(targets)
+        return removed_plan_miss
+
+    def _scrub_history(self):
+        """Repair copies in legacy logs, including imported logs and interrupted forgets."""
+        targets = {item for row in self.state.all("SELECT payload FROM events WHERE type = 'owm.forget'")
+                   for item in json.loads(row["payload"])["data"]["items"]}
+        if targets:
+            self._scrub(targets)
+        return bool(targets)
+
+    def _scrub_offers(self, targets):
+        # Keep membership so earlier promotions can still replay on surviving members.
+        for row in self.state.all("SELECT id, payload FROM events WHERE type = 'owm.offered'"):
+            payload = json.loads(row["payload"])
+            changed = False
+            for proposal in payload["data"]["proposals"]:
+                if proposal["statement"] and targets.intersection(proposal["supersedes"]):
+                    proposal["statement"] = ""
+                    changed = True
+            if changed:
+                self.state.x("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
 
     def _forget_all(self):
         """Erase the project's memory outright: log, projection and graph store."""
@@ -346,24 +366,27 @@ class Engine:
         """Replay the log into a fresh projection and graph store."""
         self.state.begin()
         try:
-            self.state.reset_projection()
-            last = 0
-            for seq, event in self.state.events():
-                self.state.x("SAVEPOINT ev")
-                try:
-                    self.projector.apply(seq, event)
-                    self.state.x("RELEASE ev")
-                except RequestError:
-                    self.state.x("ROLLBACK TO ev")
-                    self.state.x("RELEASE ev")
-                last = seq
-            self.state.put("projected_seq", last)
-            self.state.put("graph_epoch", self.state.get("graph_epoch", 0) + 1)
+            self._replay_projection()
             self.state.commit()
         except BaseException:
             self.state.rollback()
             raise
         return self.compact() | {"events": self.state.last_seq()}
+
+    def _replay_projection(self):
+        self.state.reset_projection()
+        last = 0
+        for seq, event in self.state.events():
+            self.state.x("SAVEPOINT replay")
+            try:
+                self.projector.apply(seq, event, replay=True)
+                self.state.x("RELEASE replay")
+            except RequestError:
+                self.state.x("ROLLBACK TO replay")
+                self.state.x("RELEASE replay")
+            last = seq
+        self.state.put("projected_seq", last)
+        self.state.put("graph_epoch", self.state.get("graph_epoch", 0) + 1)
 
     def export(self) -> dict:
         events, tombstones = [], []
@@ -394,6 +417,7 @@ class Engine:
             for key, value in (dump.get("meta") or {}).items():
                 if key in ("root", "scope", "head"):
                     self.state.put(key, value)
+            self._scrub_history()
             self.state.commit()
         except BaseException:
             self.state.rollback()

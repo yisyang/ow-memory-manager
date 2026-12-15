@@ -124,7 +124,9 @@ class Projector:
         self.embedder = embedder
         self.scope = scope
 
-    def apply(self, seq: int, event: dict) -> Ops:
+    def apply(self, seq: int, event: dict, *, replay=False) -> Ops:
+        if event["type"] == "observation":
+            return self.on_observation(seq, event, replay=replay)
         handler = getattr(self, "on_" + event["type"].replace(".", "_").replace("-", "_"), None)
         return handler(seq, event) if handler else Ops()   # unknown types stay in the log, ignored
 
@@ -229,11 +231,21 @@ class Projector:
 
     def delete_items(self, items) -> Ops:
         ops = Ops()
+        for table, proposal in self.derived_proposals(items):
+            self.s.x(f"DELETE FROM {table} WHERE id = ?", (proposal,))
         for item in items:
             for table, column in (("items", "id"), ("anchors", "item"), ("served", "item"), ("credits", "item")):
                 self.s.x(f"DELETE FROM {table} WHERE {column} = ?", (item,))
             ops.delete.add(item)
         return ops
+
+    def derived_proposals(self, items):
+        """Offers and rejections depending on any of the given observations."""
+        targets = set(items)
+        for table in ("offered", "rejected"):
+            for row in self.s.all(f"SELECT id, members FROM {table}"):
+                if targets.intersection(json.loads(row["members"])):
+                    yield table, row["id"]
 
     @staticmethod
     def _change(event, required=True):
@@ -360,7 +372,7 @@ class Projector:
                          (change, item, int(rank), event["id"]))
         return Ops()
 
-    def on_observation(self, seq, event):
+    def on_observation(self, seq, event, *, replay=False):
         data, subject = event["data"], event["subject"]
         kind = data.get("kind")
         if kind not in OBS_KINDS:
@@ -378,8 +390,11 @@ class Projector:
             refers, outcome = _str(data.get("refers"), "refers"), data.get("outcome")
             if outcome not in ("kept", "reverted"):
                 raise RequestError("round-lesson outcome must be kept or reverted")
-            if self.s.item(refers) is None:
+            lesson = self.s.item(refers)
+            if lesson is None:
                 raise RequestError(f"round-lesson refers to unknown item {refers}")
+            if not replay and lesson["kind"] != "round-lesson":
+                raise RequestError(f"{refers} is not a round-lesson")
             self.credit(refers, event, f"round-lesson.{outcome}")
             return Ops()
         paths = sorted({clean_path(p) for p in _list(data.get("about"), "about")})
@@ -409,7 +424,7 @@ class Projector:
             raise RequestError("feedback verdict must be helpful, misleading or wrong")
         _str(item, "feedback item")
         if self.s.item(item) is None:
-            return Ops()   # forgotten or unknown: nothing to update
+            raise RequestError(f"feedback refers to unknown item {item}")
         if verdict == "helpful":
             self.s.x("UPDATE items SET alpha = alpha + 2, contested = 0 WHERE id = ?", (item,))
             da, db = 2.0, 0.0
@@ -429,7 +444,7 @@ class Projector:
         _str(proposal, "proposal")
         offered = self.s.one("SELECT * FROM offered WHERE id = ?", (proposal,))
         if offered is None:
-            return Ops()
+            raise RequestError(f"unknown or already resolved proposal {proposal}")
         members = json.loads(offered["members"])
         if outcome == "promoted":
             destination = clean_path(data.get("destination"))
