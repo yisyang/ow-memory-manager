@@ -302,7 +302,7 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict,
     hints.sort(key=lambda h: (-h["score"], h["path"]))
 
     return {"items": items, "retrieve_hints": hints, "related_paths": related_paths(state, req["files"]),
-             "library": library_items(project, embedder, qvec), "provider": provider}
+            "library": library_items(project, embedder, qvec), "provider": provider}
 
 
 def library_items(project, embedder, qvec):
@@ -314,7 +314,8 @@ def library_items(project, embedder, qvec):
         if withheld(row):
             continue
         text = row["text"]
-        similarity = cosine(qvec, embedder.embed(text))
+        # The note's path says where it is, not what it is about.
+        similarity = cosine(qvec, embedder.embed(text.rstrip().rstrip(")").removesuffix(row["source"])))
         if similarity < related:
             continue
         standing = row["alpha"] / (row["alpha"] + row["beta"])

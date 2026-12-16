@@ -36,7 +36,7 @@ unavailable (project locked, extension missing), and 1 for any other failure.
 
 Any request may carry `root` (the repository's absolute path) and `scope`; owm
 remembers both per project. Admin commands are also available: `owm status|export|import|rebuild|compact
- --project ID`.
+--project ID`.
 
 ### Shared knowledge
 
@@ -47,6 +47,7 @@ echo '{"items":[{"id":"lib:tabs","text":"Check that the selected tab matches the
 `library` is a reserved ID. Load replaces the machine's library with the supplied
 set of notes (at most 600 characters each, ending with the note's path). Kept IDs
 retain ratings; removed IDs lose them. The linked documents remain the source.
+Matching ignores the path.
 
 Recall returns up to two fitting notes in `library`, separate from the project's
 `items`. Only notes meeting the active embedder's `related` threshold qualify.

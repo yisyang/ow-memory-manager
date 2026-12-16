@@ -202,6 +202,16 @@ def test_library_recall_has_two_places_beside_unchanged_project_items(loaded, mo
         assert owm("recall", {**query, "query": unrelated})[1]["library"] == []
 
 
+def test_library_match_ignores_where_the_note_is_kept(monkeypatch):
+    monkeypatch.setenv("OWM_EMBEDDER", "hash")
+
+    def score(path):
+        note = {"id": "lib:tabs", "text": f"Tabs: exactly one tab looks selected on arrival. {path}"}
+        assert owm(LIBRARY_LOAD, {"items": [note]}, admin=True)[0] == 0
+        return owm("recall", TAB_QUERY)[1]["library"][0]["score"]
+    assert score("docs/knowledge/design.md#tabs") == score("/home/someone/work/a-long-folder/docs/knowledge/design.md#tabs")
+
+
 def test_library_feedback_is_explicit_deduplicated_and_forgotten_by_project(monkeypatch, home):
     monkeypatch.setenv("OWM_STORE", "memory")
     assert owm(LIBRARY_LOAD, {"items": [TAB_NOTE]}, admin=True)[0] == 0
