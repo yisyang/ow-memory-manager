@@ -25,7 +25,7 @@ unavailable (project locked, extension missing), and 1 for any other failure.
 |---|---|---|
 | `handshake` | optional `root`, `scope` | `contract, provider, version, capabilities, model_calls, data_leaves_machine` |
 | `ingest` | `events: [envelope…]` | `accepted, duplicates, rejected[{id, error}]`, and `items{event ID: item ID}` for new observations |
-| `recall` | `intent, selection{changes,needs,task}, files, query, need_digests, retrieve, budget_tokens` | `items, retrieve_hints, related_paths, provider` |
+| `recall` | `intent, selection{changes,needs,task}, files, query, need_digests, retrieve, budget_tokens` | `items, library, retrieve_hints, related_paths, provider` |
 | `feedback` | `item, verdict (helpful/misleading/wrong), reason`, or `event` | `recorded, item{id,status,alpha,beta}` |
 | `forget` | `ids` / `about` (path or directory) / `change` / `all: true` | `forgotten, cascaded, erasure (done/pending)` |
 | `proposals` | optional `k` (default 3) | `proposals[{id, statement, home, evidence, supersedes, confidence}]` |
@@ -36,7 +36,29 @@ unavailable (project locked, extension missing), and 1 for any other failure.
 
 Any request may carry `root` (the repository's absolute path) and `scope`; owm
 remembers both per project. Admin commands are also available: `owm status|export|import|rebuild|compact
---project ID`.
+ --project ID`.
+
+### Shared knowledge
+
+```bash
+echo '{"items":[{"id":"lib:tabs","text":"Check that the selected tab matches the visible panel. docs/knowledge/design.md#tabs"}]}' | owm library load
+```
+
+`library` is a reserved ID. Load replaces the machine's library with the supplied
+set of notes (at most 600 characters each, ending with the note's path). Kept IDs
+retain ratings; removed IDs lose them. The linked documents remain the source.
+
+Recall returns up to two fitting notes in `library`, separate from the project's
+`items`. Only notes meeting the active embedder's `related` threshold qualify.
+They have no anchors and are ranked by similarity times their combined Beta mean
+(`confidence`). OpenWish reserves their cost from its display budget.
+
+Explicit feedback (`ow memory feedback lib:tabs helpful|misleading|wrong`) counts
+once per event ID across all projects. The store keeps the project ID and verdict,
+with no reason text. A project's latest `misleading` or `wrong` rating withholds
+the note there until that project rates it `helpful`. Serving or closing a change
+adds no rating. `forget --all` erases that project's ratings; project rebuilds and
+exports operate on the project's own log.
 
 ## How it works
 

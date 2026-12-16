@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from . import CONTRACT, PROVIDER, __version__
+from . import library
 from . import proposals as proposals_mod
 from . import recall as recall_mod
 from .embed import default_embedder
@@ -48,6 +49,8 @@ def now() -> str:
 
 class Engine:
     def __init__(self, project: str, *, wait: float = LOCK_WAIT):
+        if project == library.LIBRARY_ID:
+            raise RequestError(f"project id {project!r} is reserved")
         self.project = project
         self.dir = project_dir(project)
         self._lock = open(self.dir / "lock", "a+")
@@ -160,6 +163,7 @@ class Engine:
         if not isinstance(events, list):
             raise RequestError("events must be a list")
         accepted, duplicates, rejected, dirty, items = [], 0, [], set(), {}
+        library_accepted = 0
         self.store   # open, or rebuild if out of step, before the projection moves on
         self.state.begin()
         try:
@@ -169,6 +173,12 @@ class Engine:
                         pass
                     else:
                         event = sanitize(validate_envelope(event, self.project))
+                    if item := library.feedback_item(event):
+                        if library.rate(self.project, item, event["data"].get("verdict"), event["id"]):
+                            library_accepted += 1
+                        else:
+                            duplicates += 1
+                        continue
                 except RequestError as exc:
                     rejected.append({"id": event.get("id") if isinstance(event, dict) else None, "error": str(exc)})
                     continue
@@ -207,25 +217,31 @@ class Engine:
         if accepted:
             self._store.apply([self.projector.entity_ops(dirty)] if dirty else [])
             self._write_marker()
-        out = {"accepted": len(accepted), "duplicates": duplicates, "rejected": rejected}
+        out = {"accepted": len(accepted) + library_accepted, "duplicates": duplicates, "rejected": rejected}
         return {**out, "items": items} if items else out
 
     # ---------------------------------------------------------------- operations
     def recall(self, req: dict) -> dict:
         root = Path(req["root"]) if isinstance(req.get("root"), str) and Path(req["root"]).is_dir() else self.root()
-        return recall_mod.recall(self.state, self.store, self.embedder, req, root, self.provider())
+        return recall_mod.recall(self.state, self.store, self.embedder, req, root, self.provider(), self.project)
 
     def feedback(self, req: dict) -> dict:
         event = req.get("event")
         if event is None:
             item, verdict, reason = req.get("item"), req.get("verdict"), req.get("reason") or ""
             at = req.get("at") or now()
-            event = {"contract": CONTRACT, "id": event_id("feedback", item, verdict, reason, at), "type": "feedback",
-                     "at": at, "project": self.project, "head": req.get("head"), "subject": {},
-                     "data": {"item": item, "verdict": verdict, "reason": reason}}
+            identity = ("feedback", item, verdict, reason, at)
+            if isinstance(item, str) and item.startswith(library.ITEM_PREFIX):
+                identity += (self.project,)
+            event = {"contract": CONTRACT, "id": event_id(*identity), "type": "feedback",
+                      "at": at, "project": self.project, "head": req.get("head"), "subject": {},
+                      "data": {"item": item, "verdict": verdict, "reason": reason}}
         result = self.ingest([event])
         if result["rejected"]:
             raise RequestError(result["rejected"][0]["error"])
+        if ident := library.feedback_item(event):
+            return {"recorded": result["accepted"] == 1, "duplicate": result["duplicates"] == 1,
+                    "item": library.rating_for(self.project, ident)}
         item = self.state.item(event["data"]["item"])
         return {"recorded": result["accepted"] == 1, "duplicate": result["duplicates"] == 1,
                 "item": None if item is None else {"id": item["id"], "status": _status(item),
@@ -337,6 +353,7 @@ class Engine:
 
     def _forget_all(self):
         """Erase the project's memory outright: log, projection and graph store."""
+        library.forget_project(self.project)
         targets = [r["id"] for r in self.state.all("SELECT id FROM items ORDER BY id")]
         if self._store is not None:
             self._store.close()

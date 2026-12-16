@@ -2,6 +2,7 @@
 
 Contract:  owm ow-memory/1 <operation>   (JSON request on stdin, JSON response on stdout)
 Admin:     owm status|export|import|rebuild|compact --project ID
+Library:   owm library load   (JSON note set on stdin)
 Models:    owm model list | owm model fetch [NAME] [--from DIR]   (the only network use)
 
 Exit codes: 0 ok, 2 invalid request, 3 unavailable, 1 any other failure.
@@ -11,8 +12,8 @@ import argparse
 import json
 import sys
 
-from . import CONTRACT, models
-from .engine import Engine, handshake_info
+from . import CONTRACT, library, models
+from .engine import Engine, handshake_info, now
 from .errors import RequestError, Unavailable
 
 OPERATIONS = ("handshake", "ingest", "recall", "feedback", "forget", "proposals", "resolve", "export", "import",
@@ -81,6 +82,8 @@ def model_call(args) -> dict:
 def admin_call(args) -> dict:
     if args.command == "model":
         return model_call(args)
+    if args.command == "library":
+        return library.load(_read_request().get("items"), now())
     wait = getattr(args, "wait", None) or 4.0
     with Engine(args.project, wait=wait) as engine:
         if args.command == "status":
@@ -121,6 +124,8 @@ def main(argv=None) -> int:
                     p.add_argument("--out")
                 if name == "import":
                     p.add_argument("--in", dest="input")
+            library_parser = sub.add_parser("library", help="load shared knowledge notes")
+            library_parser.add_subparsers(dest="library_command", required=True).add_parser("load")
             model = sub.add_parser("model", help="list or fetch embedding models")
             msub = model.add_subparsers(dest="model_command", required=True)
             msub.add_parser("list")

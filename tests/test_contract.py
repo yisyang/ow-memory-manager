@@ -35,6 +35,7 @@ def test_handshake_without_project():
     ("recall", {"contract": 2, "project": PROJECT}, 2),
     ("recall", {"contract": 1}, 2),
     ("recall", {"contract": 1, "project": "../escape"}, 2),
+    ("recall", {"contract": 1, "project": "library"}, 2),
     ("recall", {"contract": 1, "project": PROJECT, "intent": "dream"}, 2),
     ("recall", {"contract": 1, "project": PROJECT, "files": ["/etc/passwd"]}, 2),
     ("ingest", {"contract": 1, "project": PROJECT, "events": "nope"}, 2),
@@ -171,3 +172,85 @@ def test_background_compaction_completes_erasure(monkeypatch, home):
     assert status and status["erasure"] == "done"
     leaks = [p for p in home.rglob("*") if p.is_file() and b"Rounding" in p.read_bytes()]
     assert leaks == []
+
+
+LIBRARY_LOAD = ["library", "load"]
+TAB_NOTE = {"id": "lib:tabs", "text": "Check that the visible tab matches the selected tab. docs/knowledge/design.md#tabs"}
+TAB_QUERY = {"query": "visible selected tab", "project": PROJECT}
+
+
+def test_library_recall_has_two_places_beside_unchanged_project_items(loaded, monkeypatch, home):
+    monkeypatch.setenv("OWM_EMBEDDER", "hash")
+    query = {**RECALL, **TAB_QUERY}
+    code, before = owm("recall", query)
+    assert code == 0 and before["items"] and before["library"] == []
+    assert not (home / "library").exists()
+
+    notes = [
+        {**TAB_NOTE, "id": f"lib:{anchor}", "text": TAB_NOTE["text"].replace("#tabs", f"#{anchor}")}
+        for anchor in ("tabs", "tab-selection", "tab-panels")
+    ]
+    assert owm(LIBRARY_LOAD, {"items": notes}, admin=True) == (0, {"loaded": 3})
+    code, after = owm("recall", query)
+    assert code == 0 and after["items"] == before["items"]
+    assert len(after["library"]) == 2
+    assert after["library"] == sorted(after["library"], key=lambda item: (-item["score"], item["id"]))
+    for item in after["library"]:
+        assert item["kind"] == "context-hint" and item["anchors"] == {"paths": [], "needs": []}
+        assert item["text"].endswith(item["evidence"][0])
+    for unrelated in ("", "heliotrope photosynthesis"):
+        assert owm("recall", {**query, "query": unrelated})[1]["library"] == []
+
+
+def test_library_feedback_is_explicit_deduplicated_and_forgotten_by_project(monkeypatch, home):
+    monkeypatch.setenv("OWM_STORE", "memory")
+    assert owm(LIBRARY_LOAD, {"items": [TAB_NOTE]}, admin=True)[0] == 0
+    other_query = {**TAB_QUERY, "project": "other"}
+    initial = owm("recall", other_query)[1]["library"][0]
+    served = ev("recall.served", {"items": [TAB_NOTE["id"]]}, change="C-1")
+    closed = ev("change.closed", change="C-1")
+    assert owm("ingest", {"project": PROJECT, "events": [served, closed]})[1]["accepted"] == 2
+    assert owm("recall", other_query)[1]["library"] == [initial]
+
+    rating = ev("feedback", {"item": TAB_NOTE["id"], "verdict": "misleading", "reason": "project-only details"})
+    batch = {"project": PROJECT, "events": [rating, rating]}
+    assert owm("ingest", batch) == (0, {"accepted": 1, "duplicates": 1, "rejected": []})
+    assert owm("recall", TAB_QUERY)[1]["library"] == []
+    debited = owm("recall", other_query)[1]["library"][0]
+    assert debited["score"] < initial["score"] and debited["confidence"] == round(1 / 3, 6)
+    assert b"project-only details" not in (home / "library" / "library.sqlite3").read_bytes()
+    assert owm(["rebuild", "--project", PROJECT], None, admin=True)[0] == 0
+    code, receipt = owm("feedback", {"project": PROJECT, "event": rating})
+    assert code == 0 and receipt == {"recorded": False, "duplicate": True,
+                                     "item": {"id": "lib:tabs", "status": "contested", "alpha": 1, "beta": 2}}
+    assert owm("recall", other_query)[1]["library"] == [debited]
+
+    helpful = {"item": TAB_NOTE["id"], "verdict": "helpful", "at": "2026-12-16"}
+    assert owm("feedback", {**helpful, "project": PROJECT})[1]["item"]["status"] == "active"
+    assert owm("feedback", {**helpful, "project": "other"})[1]["item"]["alpha"] == 3
+    assert owm("recall", TAB_QUERY)[1]["library"][0]["confidence"] == 0.6
+    assert owm("forget", {"project": PROJECT, "all": True})[0] == 0
+    assert owm("recall", TAB_QUERY)[1]["library"] == owm("recall", other_query)[1]["library"]
+    assert owm("recall", other_query)[1]["library"][0]["confidence"] == round(2 / 3, 6)
+
+
+def test_library_load_replaces_notes_atomically_and_preserves_kept_ratings(monkeypatch):
+    monkeypatch.setenv("OWM_STORE", "memory")
+    removed = {"id": "lib:tab-layout", "text": TAB_NOTE["text"].replace("#tabs", "#tab-layout")}
+    assert owm(LIBRARY_LOAD, {"items": [TAB_NOTE, removed]}, admin=True)[0] == 0
+    for item in (TAB_NOTE, removed):
+        assert owm("feedback", {"project": PROJECT, "item": item["id"], "verdict": "helpful"})[0] == 0
+
+    revised = {**TAB_NOTE, "text": "Check the visible selected tab label. docs/knowledge/design.md#tabs"}
+    assert owm(LIBRARY_LOAD, {"items": [revised, {**removed, "text": "x" * 601}]}, admin=True)[0] == 2
+    before = {item["id"]: item for item in owm("recall", TAB_QUERY)[1]["library"]}
+    assert set(before) == {"lib:tabs", "lib:tab-layout"} and before["lib:tabs"]["text"] == TAB_NOTE["text"]
+
+    assert owm(LIBRARY_LOAD, {"items": [revised]}, admin=True)[0] == 0
+    after = owm("recall", TAB_QUERY)[1]["library"]
+    assert len(after) == 1 and after[0]["text"] == revised["text"] and after[0]["confidence"] == round(2 / 3, 6)
+    assert owm(LIBRARY_LOAD, {"items": [revised, removed]}, admin=True)[0] == 0
+    restored = {item["id"]: item for item in owm("recall", TAB_QUERY)[1]["library"]}
+    assert restored[removed["id"]]["confidence"] == 0.5
+    assert owm(LIBRARY_LOAD, {"items": []}, admin=True) == (0, {"loaded": 0})
+    assert owm("recall", TAB_QUERY)[1]["library"] == []

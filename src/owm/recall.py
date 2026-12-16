@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .embed import cosine, tokens
 from .errors import RequestError
+from .library import notes_for, withheld
 from .paths import clean_path
 from .projector import OBS_KINDS
 
@@ -59,6 +60,7 @@ CONTESTED_FACTOR = 0.5
 DIGEST_CHANGED = 0.8
 DEFAULT_BUDGET = 4000
 MAX_BUDGET = 64000
+LIBRARY_LIMIT = 2
 
 
 def estimate_tokens(text: str) -> int:
@@ -182,7 +184,7 @@ def live_candidate(state, item_id, root):
     return row, anchors
 
 
-def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict) -> dict:
+def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict, project: str) -> dict:
     req = validate(raw)
     structural = {}
     for path in req["files"]:
@@ -300,7 +302,28 @@ def recall(state, store, embedder, raw: dict, root: Path | None, provider: dict)
     hints.sort(key=lambda h: (-h["score"], h["path"]))
 
     return {"items": items, "retrieve_hints": hints, "related_paths": related_paths(state, req["files"]),
-            "provider": provider}
+             "library": library_items(project, embedder, qvec), "provider": provider}
+
+
+def library_items(project, embedder, qvec):
+    if qvec is None:
+        return []
+    related = getattr(embedder, "related", RELATED)
+    ranked = []
+    for row in notes_for(project):
+        if withheld(row):
+            continue
+        text = row["text"]
+        similarity = cosine(qvec, embedder.embed(text))
+        if similarity < related:
+            continue
+        standing = row["alpha"] / (row["alpha"] + row["beta"])
+        ranked.append({
+            "id": row["id"], "kind": "context-hint", "text": text, "anchors": {"paths": [], "needs": []},
+            "evidence": [row["source"]], "score": round(similarity * standing, 6), "confidence": round(standing, 6),
+            "status": "active", "last_confirmed": row["at"][:10], "estimated_tokens": estimate_tokens(text),
+        })
+    return sorted(ranked, key=lambda item: (-item["score"], item["id"]))[:LIBRARY_LIMIT]
 
 
 def outside_candidates(state, embedder, gated, query_sims, has_query, prior) -> list[str]:
