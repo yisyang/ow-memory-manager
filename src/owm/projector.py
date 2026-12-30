@@ -234,7 +234,8 @@ class Projector:
         for table, proposal in self.derived_proposals(items):
             self.s.x(f"DELETE FROM {table} WHERE id = ?", (proposal,))
         for item in items:
-            for table, column in (("items", "id"), ("anchors", "item"), ("served", "item"), ("credits", "item")):
+            for table, column in (("items", "id"), ("anchors", "item"), ("served", "item"), ("credits", "item"),
+                                  ("inherited", "item")):
                 self.s.x(f"DELETE FROM {table} WHERE {column} = ?", (item,))
             ops.delete.add(item)
         return ops
@@ -420,11 +421,13 @@ class Projector:
     def on_feedback(self, seq, event):
         data = event["data"]
         item, verdict = data.get("item"), data.get("verdict")
-        if verdict not in ("helpful", "misleading", "wrong"):
-            raise RequestError("feedback verdict must be helpful, misleading or wrong")
+        if verdict not in ("helpful", "misleading", "wrong", "merged"):
+            raise RequestError("feedback verdict must be helpful, misleading, wrong or merged")
         _str(item, "feedback item")
         if self.s.item(item) is None:
             raise RequestError(f"feedback refers to unknown item {item}")
+        if verdict == "merged":
+            return self._merge(item, _str(data.get("into"), "feedback into"), event)
         if verdict == "helpful":
             self.s.x("UPDATE items SET alpha = alpha + 2, contested = 0 WHERE id = ?", (item,))
             da, db = 2.0, 0.0
@@ -434,6 +437,21 @@ class Projector:
             da, db = 0.0, 2.0
         self.s.x("INSERT INTO credits(item, event, at, signal, d_alpha, d_beta) VALUES(?, ?, ?, ?, ?, ?)",
                  (item, event["id"], event["at"], f"feedback.{verdict}", da, db))
+        return Ops()
+
+    def _merge(self, item, into, event):
+        """A newer item says what this one said: it takes over the evidence and the occasions."""
+        old, new = self.s.item(item), self.s.item(into)
+        if new is None or new["archived"] or item == into:
+            raise RequestError(f"feedback merged needs another, active item to merge into, not {into}")
+        if old["archived"]:
+            raise RequestError(f"{item} is already archived")
+        self.s.x("UPDATE items SET archived = 1 WHERE id = ?", (item,))
+        self.s.x("UPDATE items SET alpha = alpha + ?, beta = beta + ? WHERE id = ?", (old["alpha"] - 1, old["beta"] - 1, into))
+        self.s.x("INSERT INTO credits(item, event, at, signal, d_alpha, d_beta) VALUES(?, ?, ?, 'feedback.merged', ?, ?)",
+                 (into, event["id"], event["at"], old["alpha"] - 1, old["beta"] - 1))
+        for occasion in self.s.occasions(item):
+            self.s.x("INSERT OR IGNORE INTO inherited(item, occasion) VALUES(?, ?)", (into, occasion))
         return Ops()
 
     def on_resolution(self, seq, event):

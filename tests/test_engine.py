@@ -7,6 +7,7 @@ import pytest
 
 from conftest import PROJECT, ev, history, item_ids, note
 from owm.engine import Engine
+from owm.errors import RequestError
 from owm.projector import item_id_for
 
 REQ = {"contract": 1, "project": PROJECT, "intent": "implement", "files": ["src/billing/invoice.py"],
@@ -469,6 +470,26 @@ def test_round_lessons_noted_outside_changes_recur_into_a_proposal(engine):
     assert bad["accepted"] == 0 and "kept or reverted" in bad["rejected"][0]["error"]
     lost = engine.ingest([note("round-lesson", "Kept.", refers="m-0000000000000000", outcome="kept")])
     assert lost["accepted"] == 0 and "unknown item" in lost["rejected"][0]["error"]
+
+
+def test_merged_lessons_give_their_occasions_to_the_newer_one(engine):
+    first, second, newer = ("Give UI and API tasks to separate workers.", "A shared worker stalled on context.",
+                            "Separate workers for UI and API: a shared one stalls on context.")
+    engine.ingest([note("round-lesson", text) for text in (first, second, newer)])
+    ids = {engine.state.item(i)["text"]: i for i in item_ids(engine, "round-lesson")}
+    engine.feedback({"item": ids[first], "verdict": "helpful"})
+    for old in (first, second):
+        assert engine.feedback({"item": ids[old], "verdict": "merged", "into": ids[newer]})["item"]["status"] == "archived"
+    kept = engine.state.item(ids[newer])
+    assert (kept["alpha"], kept["contested"]) == (3, 0)
+    assert engine.proposals({})["proposals"][0]["evidence"] == sorted(ids.values())   # one lesson, met three times
+    for target in (ids[newer], "m-0000000000000000", ids[second]):   # itself, unknown, already merged away
+        with pytest.raises(RequestError):
+            engine.feedback({"item": ids[newer], "verdict": "merged", "into": target})
+    engine.forget({"ids": [ids[first]]})
+    assert engine.state.item(ids[newer])["alpha"] == 1 and engine.state.occasions(ids[newer]) == {ids[second], ids[newer]}
+    engine.rebuild()
+    assert engine.state.item(ids[newer])["alpha"] == 1 and engine.state.occasions(ids[newer]) == {ids[second], ids[newer]}
 
 
 def test_rejected_proposal_returns_only_with_new_evidence(engine):

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-PROJECTION_TABLES = ("items", "anchors", "needs", "changes", "touched", "served", "credits", "checks",
+PROJECTION_TABLES = ("items", "anchors", "needs", "changes", "touched", "served", "credits", "inherited", "checks",
                      "offered", "rejected")
 PROJECTION = """
 CREATE TABLE IF NOT EXISTS items(
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS served(change TEXT NOT NULL, item TEXT NOT NULL, rank
 CREATE TABLE IF NOT EXISTS credits(item TEXT NOT NULL, event TEXT NOT NULL, at TEXT NOT NULL,
   signal TEXT NOT NULL, d_alpha REAL NOT NULL, d_beta REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS credits_by_item ON credits(item);
+CREATE TABLE IF NOT EXISTS inherited(item TEXT NOT NULL, occasion TEXT NOT NULL, PRIMARY KEY(item, occasion));
 CREATE TABLE IF NOT EXISTS checks(event TEXT PRIMARY KEY, change TEXT, digest TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS offered(id TEXT PRIMARY KEY, members TEXT NOT NULL, changes TEXT NOT NULL,
   statement TEXT NOT NULL, home TEXT NOT NULL, confidence REAL NOT NULL);
@@ -70,6 +71,11 @@ class State:
 
     def one(self, sql, params=()):
         return self.db.execute(sql, params).fetchone()
+
+    def occasions(self, item) -> set[str]:
+        """Where a lesson was met: its change, or itself when noted outside any, and those of the items merged into it."""
+        row = self.item(item)
+        return {row["origin"] or item} | {r["occasion"] for r in self.all("SELECT occasion FROM inherited WHERE item = ?", (item,))}
 
     def begin(self):
         self.db.execute("BEGIN IMMEDIATE")

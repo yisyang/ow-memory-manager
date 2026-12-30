@@ -187,15 +187,15 @@ class Engine:
                     continue
                 self.state.x("SAVEPOINT ev")
                 forgetting = event["type"] == "owm.forget"
-                removed_plan_miss = False
+                replay = False
                 try:
                     seq = self.state.append(event)
                     if forgetting:
-                        removed_plan_miss = self._scrub(set(event["data"]["items"]))
+                        replay = self._scrub(set(event["data"]["items"]))
                         if not self._store.erases_on_delete:
                             self.state.put("erasure_pending", True)
                     ops = self.projector.apply(seq, event)
-                    if removed_plan_miss:
+                    if replay:
                         self._replay_projection()
                     self.state.x("RELEASE ev")
                 except RequestError as exc:
@@ -229,13 +229,14 @@ class Engine:
         event = req.get("event")
         if event is None:
             item, verdict, reason = req.get("item"), req.get("verdict"), req.get("reason") or ""
+            into = {"into": req["into"]} if req.get("into") else {}
             at = req.get("at") or now()
-            identity = ("feedback", item, verdict, reason, at)
+            identity = ("feedback", item, verdict, reason, at, *into.values())
             if isinstance(item, str) and item.startswith(library.ITEM_PREFIX):
                 identity += (self.project,)
             event = {"contract": CONTRACT, "id": event_id(*identity), "type": "feedback",
                       "at": at, "project": self.project, "head": req.get("head"), "subject": {},
-                      "data": {"item": item, "verdict": verdict, "reason": reason}}
+                      "data": {"item": item, "verdict": verdict, "reason": reason, **into}}
         result = self.ingest([event])
         if result["rejected"]:
             raise RequestError(result["rejected"][0]["error"])
@@ -313,7 +314,7 @@ class Engine:
 
     def _scrub(self, targets):
         """Erase content in the same SQLite transaction as the forget event and projection."""
-        removed_plan_miss = False
+        replay = False
         for row in self.state.all(
             "SELECT id, type, payload FROM events WHERE forgotten = 0 AND type IN ('observation', 'feedback')"
         ):
@@ -321,15 +322,16 @@ class Engine:
             data = payload["data"]
             refers = data.get("refers") if data.get("kind") == "round-lesson" else None
             if row["type"] == "observation" and (item_id_for(row["id"]) in targets or refers in targets):
-                removed_plan_miss |= data.get("kind") == "plan-miss"
+                replay |= data.get("kind") == "plan-miss"
                 stub = {k: payload.get(k) for k in ("contract", "id", "type", "at", "project")}
                 stub["data"] = {"forgotten": True}
                 self.state.x("UPDATE events SET payload = ?, forgotten = 1 WHERE id = ?", (json.dumps(stub), row["id"]))
-            elif row["type"] == "feedback" and data.get("item") in targets:
-                payload["data"] = {"item": data["item"], "verdict": data.get("verdict"), "reason": ""}
+            elif row["type"] == "feedback" and (data.get("item") in targets or data.get("into") in targets):
+                replay |= data.get("verdict") == "merged"   # evidence moved between items is counted again without it
+                payload["data"] = {**data, "reason": ""}
                 self.state.x("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
         self._scrub_offers(targets)
-        return removed_plan_miss
+        return replay
 
     def _scrub_history(self):
         """Repair copies in legacy logs, including imported logs and interrupted forgets."""

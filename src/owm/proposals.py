@@ -3,7 +3,8 @@
 Observations of one kind cluster when their texts are similar (cosine >= SIMILAR, single link)
 and they share a path or need anchor, or neither has one (round lessons and general quirks
 noted outside any file). A cluster is proposed when its members come from at least k distinct
-occasions (changes; a lesson noted outside any change is an occasion of its own), their mean
+occasions (changes; a lesson noted outside any change is an occasion of its own; an item
+merged into a member counts for it), their mean
 utility is at least MIN_UTILITY, and none is contested.
 A rejected proposal is offered again only once its cluster spans more changes than it
 did when rejected.
@@ -50,7 +51,7 @@ def compute(state, embedder, k: int = K) -> list[dict]:
     rejected = [(set(json.loads(r["members"])), r["changes"]) for r in state.all("SELECT * FROM rejected")]
     out = []
     for members in clusters.values():
-        changes = sorted({items[m]["origin"] or m for m in members})   # occasions
+        changes = sorted(set().union(*(state.occasions(m) for m in members)))
         if len(changes) < k or any(items[m]["contested"] for m in members):
             continue
         utilities = [items[m]["alpha"] / (items[m]["alpha"] + items[m]["beta"]) for m in members]
