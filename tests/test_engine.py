@@ -490,6 +490,9 @@ def test_merged_lessons_give_their_occasions_to_the_newer_one(engine):
     assert engine.state.item(ids[newer])["alpha"] == 1 and engine.state.occasions(ids[newer]) == {ids[second], ids[newer]}
     engine.rebuild()
     assert engine.state.item(ids[newer])["alpha"] == 1 and engine.state.occasions(ids[newer]) == {ids[second], ids[newer]}
+    engine.forget({"ids": [ids[newer]]})   # deleting the newer one does not bring back what it replaced
+    engine.rebuild()
+    assert engine.state.item(ids[newer]) is None and engine.state.item(ids[second])["archived"]
 
 
 def test_rejected_proposal_returns_only_with_new_evidence(engine):

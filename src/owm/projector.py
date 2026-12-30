@@ -442,6 +442,9 @@ class Projector:
     def _merge(self, item, into, event):
         """A newer item says what this one said: it takes over the evidence and the occasions."""
         old, new = self.s.item(item), self.s.item(into)
+        if event["data"].get("into_forgotten"):   # the newer item was deleted; what it replaced must not come back
+            self.s.x("UPDATE items SET archived = 1 WHERE id = ?", (item,))
+            return Ops()
         if new is None or new["archived"] or item == into:
             raise RequestError(f"feedback merged needs another, active item to merge into, not {into}")
         if old["archived"]:

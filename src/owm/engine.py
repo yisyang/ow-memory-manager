@@ -328,7 +328,7 @@ class Engine:
                 self.state.x("UPDATE events SET payload = ?, forgotten = 1 WHERE id = ?", (json.dumps(stub), row["id"]))
             elif row["type"] == "feedback" and (data.get("item") in targets or data.get("into") in targets):
                 replay |= data.get("verdict") == "merged"   # evidence moved between items is counted again without it
-                payload["data"] = {**data, "reason": ""}
+                payload["data"] = {**data, "reason": "", **({"into_forgotten": True} if data.get("into") in targets else {})}
                 self.state.x("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(payload), row["id"]))
         self._scrub_offers(targets)
         return replay
