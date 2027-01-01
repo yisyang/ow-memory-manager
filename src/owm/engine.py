@@ -21,6 +21,7 @@ from . import CONTRACT, PROVIDER, __version__
 from . import library
 from . import proposals as proposals_mod
 from . import recall as recall_mod
+from .affected import affected
 from .embed import default_embedder
 from .errors import RequestError, Unavailable
 from .paths import clean_path, project_dir
@@ -35,7 +36,7 @@ EXPORT_FORMAT = "owm-export/1"
 def handshake_info() -> dict:
     return {"contract": CONTRACT, "provider": PROVIDER, "version": __version__,
             "capabilities": ["ingest", "recall", "feedback", "forget", "proposals", "resolve", "export", "import",
-                             "status"],
+                             "status", "affected"],
             "model_calls": False, "data_leaves_machine": False}
 
 
@@ -224,6 +225,9 @@ class Engine:
     def recall(self, req: dict) -> dict:
         root = Path(req["root"]) if isinstance(req.get("root"), str) and Path(req["root"]).is_dir() else self.root()
         return recall_mod.recall(self.state, self.store, self.embedder, req, root, self.provider(), self.project)
+
+    def affected(self, req: dict) -> dict:
+        return {"items": affected(self.state, req)}
 
     def feedback(self, req: dict) -> dict:
         event = req.get("event")

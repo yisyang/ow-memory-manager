@@ -568,3 +568,20 @@ def test_outside_items_are_capped(engine):
     engine.ingest([note("round-lesson", f"{topic}; it saved time in round {i}.") for i, topic in enumerate(topics)])
     got = engine.recall({"intent": "coordinate", "budget_tokens": 4000})
     assert len(got["items"]) == OUTSIDE_MAX
+
+
+def test_outdated_notes_are_found_by_the_files_a_change_touched_and_then_no_longer_served(engine):
+    layout, rounding, named, other = ("The layout spec needs the full stack.", "Rounding happens before tax.",
+                                      "Start layout.spec.ts with the standalone flag.", "Login expires after a day.")
+    engine.ingest([note("pitfall", rounding, about=["src/invoice.py"]), note("pitfall", layout, about=["e2e/layout.spec.ts"]),
+                   note("tool-quirk", named), note("pitfall", other, about=["src/auth.py"])])
+    found = engine.affected({"changed": ["src/invoice.py"], "removed": ["e2e/layout.spec.ts"]})["items"]
+    assert {item["text"] for item in found[:2]} == {layout, named} and [item["text"] for item in found[2:]] == [rounding]
+    gone = next(item["id"] for item in found if item["text"] == layout)
+    before = engine.state.item(gone)
+    assert engine.feedback({"item": gone, "verdict": "outdated", "reason": "the spec was deleted"})["item"]["status"] == "archived"
+    after = engine.state.item(gone)
+    assert (after["alpha"], after["beta"], after["contested"]) == (before["alpha"], before["beta"], 0)
+    engine.rebuild()
+    assert gone not in {item["id"] for item in engine.affected({"removed": ["e2e/layout.spec.ts"]})["items"]}
+    assert gone not in {item["id"] for item in engine.recall({"files": ["e2e/layout.spec.ts"]})["items"]}

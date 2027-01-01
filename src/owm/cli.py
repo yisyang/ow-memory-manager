@@ -17,7 +17,7 @@ from .engine import Engine, handshake_info, now
 from .errors import RequestError, Unavailable
 
 OPERATIONS = ("handshake", "ingest", "recall", "feedback", "forget", "proposals", "resolve", "export", "import",
-              "status")
+              "status", "affected")
 MAX_REQUEST = 32 * 1024 * 1024
 
 
@@ -67,6 +67,8 @@ def contract_call(op: str) -> dict:
             return engine.export()
         if op == "import":
             return engine.import_(req.get("dump") or req)
+        if op == "affected":
+            return engine.affected(req)
         return engine.status()
 
 

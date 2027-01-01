@@ -26,7 +26,8 @@ unavailable (project locked, extension missing), and 1 for any other failure.
 | `handshake` | optional `root`, `scope` | `contract, provider, version, capabilities, model_calls, data_leaves_machine` |
 | `ingest` | `events: [envelope…]` | `accepted, duplicates, rejected[{id, error}]`, and `items{event ID: item ID}` for new observations |
 | `recall` | `intent, selection{changes,needs,task}, files, query, need_digests, retrieve, budget_tokens` | `items, library, retrieve_hints, related_paths, provider` |
-| `feedback` | `item, verdict (helpful/misleading/wrong/merged), reason, into` (`merged` only), or `event` | `recorded, item{id,status,alpha,beta}` |
+| `feedback` | `item, verdict (helpful/misleading/wrong/merged/outdated), reason, into` (`merged` only), or `event` | `recorded, item{id,status,alpha,beta}` |
+| `affected` | `changed, removed` (repository paths), `limit` (default 80) | `items[{id, kind, text, paths}]`: active notes tied to those files or naming a removed one, which that change may have made untrue |
 | `forget` | `ids` / `about` (path or directory) / `change` / `all: true` | `forgotten, cascaded, erasure (done/pending)` |
 | `proposals` | optional `k` (default 3) | `proposals[{id, statement, home, evidence, supersedes, confidence}]` |
 | `resolve` | `proposal, outcome (promoted/rejected), destination`, or `event` | `resolved, items` |

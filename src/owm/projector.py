@@ -421,13 +421,16 @@ class Projector:
     def on_feedback(self, seq, event):
         data = event["data"]
         item, verdict = data.get("item"), data.get("verdict")
-        if verdict not in ("helpful", "misleading", "wrong", "merged"):
-            raise RequestError("feedback verdict must be helpful, misleading, wrong or merged")
+        if verdict not in ("helpful", "misleading", "wrong", "merged", "outdated"):
+            raise RequestError("feedback verdict must be helpful, misleading, wrong, merged or outdated")
         _str(item, "feedback item")
         if self.s.item(item) is None:
             raise RequestError(f"feedback refers to unknown item {item}")
         if verdict == "merged":
             return self._merge(item, _str(data.get("into"), "feedback into"), event)
+        if verdict == "outdated":   # true when written, so nothing counts against it; it is just no longer served
+            self.s.x("UPDATE items SET archived = 1 WHERE id = ?", (item,))
+            return Ops()
         if verdict == "helpful":
             self.s.x("UPDATE items SET alpha = alpha + 2, contested = 0 WHERE id = ?", (item,))
             da, db = 2.0, 0.0
